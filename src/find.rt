@@ -53,6 +53,8 @@ pub struct Finder<'a> {
     scope: Option<NodeId>,
     meter: Meter,
     facts: Facts,
+    /// How many elements all walks together have met. While that is no more than the tree has, it is all that is kept of them.
+    walked: usize,
     /// None until a question needs some.
     notes: Option<Box<Notes>>,
     /// What `:scope` was when the notes were taken.
@@ -68,6 +70,7 @@ impl<'a> Finder<'a> {
             scope: None,
             meter: Meter { spent: 0, limit: MAX_STEPS },
             facts: Facts::new(),
+            walked: 0,
             notes: None,
             noted_scope: Scope::Root,
         }
@@ -282,8 +285,12 @@ impl<'a> Finder<'a> {
                 return Ok(true);
             }
             let (found, visited) = self.walk(selectors, complex, element, scope)?;
-            // Most walks are short, and their number is not worth a note until they are many.
-            self.notes().spent.insert(selector, spent.saturating_add(visited));
+            // Most finders are asked little, and a map for that would cost more than the walks.
+            if self.walked <= self.dom.live() {
+                self.walked = self.walked.saturating_add(visited);
+            } else {
+                self.notes().spent.insert(selector, spent.saturating_add(visited));
+            }
             return Ok(found);
         }
         // The last compound refuses most elements, and is all that many selectors have.

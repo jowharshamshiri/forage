@@ -277,6 +277,12 @@ fn combinators_and_logic_match() {
     expect(&t, "a > b c > d", "7");
     expect(&t, "a > b > c d", "");
     expect(&t, "b > a c d", "7");
+    // The nearest one that matches is not the right one.
+    let t = tree("<r><a/><b/><c id=1/><b/><c id=2/></r><a><b><q><b><c id=3/></b></q></b></a>");
+    expect(&t, "a + b ~ c", "1 2");
+    expect(&t, "a > b c", "3");
+    expect(&t, "r > a + b ~ b ~ c", "2");
+    expect(&t, "a > b b > c", "3");
 }
 
 #[test]
@@ -525,6 +531,10 @@ fn scope_is_what_each_function_says() {
     assert!(found_with(&t, &State::new(), &read(":root *"), alone).as_str() == "");
     assert!(found_with(&t, &State::new(), &read("div > b + b"), alone).as_str() == "b2");
     assert!(Finder::new(&scope, &t.dom).matches_one(0, alone) == Ok(false));
+    // It has no siblings.
+    for text in [":first-child", ":last-child", ":only-child", ":nth-last-child(1)", ":only-of-type"] {
+        assert!(Finder::new(&read(text), &t.dom).matches(alone) == Ok(true));
+    }
 }
 
 #[test]
@@ -1183,6 +1193,7 @@ impl<'a> Naive<'a> {
             PartKind::PseudoClass(which) => match which {
                 PseudoClass::FirstChild => count(false, everyone) == 1,
                 PseudoClass::LastChild => count(true, everyone) == 1,
+                PseudoClass::OnlyChild => siblings.len() == 1,
                 PseudoClass::OnlyOfType => count(true, alike) == 1 && count(false, alike) == 1,
                 PseudoClass::Empty => self.dom.children(element).ok().unwrap().is_empty(),
                 PseudoClass::Scope => self.scope == Some(element),
@@ -1357,6 +1368,72 @@ fn other_random_selectors_match_what_the_standard_says() {
     compare_with_naive(77, 400);
 }
 
+/// Rows of equal elements, some within others.
+#[partial]
+#[unconfined]
+fn random_rows(dice: &mut Dice, size: usize) -> String {
+    let mut out = String::new();
+    let mut open: Vec<&'static str> = Vec::new();
+    for id in 0..size {
+        while !open.is_empty() && dice.roll(8) < 5 {
+            out.push_str("</");
+            out.push_str(open.pop().unwrap());
+            out.push('>');
+        }
+        let name = dice.pick(&["a", "a", "a", "b", "b", "c"]);
+        out.push('<');
+        out.push_str(name);
+        out.push_str(" id=n");
+        out.push_str(id.to_string().as_str());
+        out.push('>');
+        open.push(name);
+    }
+    while let Some(name) = open.pop() {
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    }
+    out
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn combinators_of_all_kinds_match_among_equal_siblings() {
+    let mut dice = Dice { state: 11 };
+    let mut hits: usize = 0;
+    for _ in 0..500 {
+        let size = dice.roll(12).saturating_add(8);
+        let markup = random_rows(&mut dice, size);
+        let t = tree(markup.as_str());
+        let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+        let naive = Naive { dom: &t.dom, scope: None, elements: elements.clone() };
+        for _ in 0..8 {
+            let mut text = dice.pick(&["a", "b", "c"]).to_string();
+            for _ in 0..dice.roll(4).saturating_add(1) {
+                text.push_str(dice.pick(&[" ", " > ", " + ", " ~ "]));
+                text.push_str(dice.pick(&["a", "a", "b", "c", "*", "a:first-child", "a:last-child", ":only-child", "a:not(b, :first-child)", ":is(b, c)"]));
+            }
+            let selectors = read(text.as_str());
+            let one = selectors.get(0).unwrap();
+            let mut kept = Finder::new(&selectors, &t.dom);
+            for _ in 0..3 {
+                for &element in &elements {
+                    let wanted = naive.selector(one, element);
+                    if Finder::new(&selectors, &t.dom).matches(element) != Ok(wanted) || kept.matches(element) != Ok(wanted) || kept.matches_one(0, element) != Ok(wanted) {
+                        eprintln!("{text} in {markup}, at {}: {wanted}", id_of(&t.dom, element));
+                        panic!("another answer")
+                    }
+                    if wanted {
+                        hits = hits.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+    assert!(hits > 4_000);
+}
+
 // ---- How the work grows
 
 #[partial]
@@ -1428,8 +1505,11 @@ fn all_work_is_counted_and_no_more() {
     let steps = |text: &str| -> u64 { steps_of(&t, &State::new(), &read(text)) };
     // What was forgiven, and what is empty, is passed over too.
     assert!(steps(repeated("*:is(?", ",?", 10_000, ")").as_str()) > 200_000);
-    // Each of these is met twice in some 50 questions: as a part of the last compound, and as a list.
-    assert!(steps(repeated("*", ":is()", 10_000, "").as_str()) > 800_000);
+    assert!(steps(repeated("*:is(a b", ",?", 10_000, ")").as_str()) > 200_000);
+    // Each of these is met twice in some 50 questions: as a part of the last compound, and as a list. A list in a list is not asked of an element alone.
+    assert!(steps(repeated("*", ":not(:is())", 5_000, "").as_str()) > 2_000_000);
+    // One that is, is passed over in each question.
+    assert!(steps(repeated("*", ":not(?)", 0, ":not(q)").as_str()) > 300 && steps(repeated("*", ":not(q)", 10_000, "").as_str()) > 2_000_000);
     // Long names and addresses are compared.
     let long = repeated("urn:", "x", 100_000, "");
     let name = repeated("", "x", 100_000, "");
@@ -1447,6 +1527,77 @@ fn all_work_is_counted_and_no_more() {
     // A value is looked through once, and not at all for a part that is longer.
     let find = |part: usize| -> u64 { of(repeated(repeated("[", "x", 100_000, "*=").as_str(), "x", part, "y]").as_str(), &Namespaces::new()) };
     assert!(find(500) < 17_000 && find(10) < 17_000 && find(100_000) < 10_000);
+}
+
+/// The steps of asking each element with a finder of its own.
+#[partial]
+#[unconfined]
+fn steps_of_each(tree: &Tree, text: &str) -> u64 {
+    let selectors = read(text);
+    let mut steps: u64 = 0;
+    for element in tree.dom.descendant_elements(tree.document).ok().unwrap() {
+        let mut finder = Finder::new(&selectors, &tree.dom);
+        assert!(finder.matches_one(0, element).is_ok());
+        steps = steps.saturating_add(finder.steps());
+    }
+    steps
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn one_question_looks_no_further_than_it_has_to() {
+    // A row of siblings, within ten others: one question about each, each with a finder of its own.
+    let row = |count: usize| -> Tree {
+        let markup = repeated(repeated("", "<div><p></p>", 10, "<ul>").as_str(), "<li>.</li>", count, "</ul>");
+        tree(repeated(markup.as_str(), "</div>", 10, "").as_str())
+    };
+    let (small, large) = (row(200), row(2_000));
+    for text in ["li + li", "li:first-child", "li:last-child", "li:only-child", "ul > li", "div li", ":is(ul, ol) > li + li:not(.x)", "p + div li + li", "ul > li:first-child + li"] {
+        let (few, many) = (steps_of_each(&small, text), steps_of_each(&large, text));
+        // Some ten for each, whatever is beside it.
+        if many > few.saturating_mul(11) || many > 60_000 {
+            eprintln!("{text}: {few}, then {many}");
+            panic!("a question looks too far")
+        }
+    }
+    // No question takes more than the elements that it goes over times the compounds that it waits for.
+    let selectors = read("q ~ * ~ * ~ *");
+    let last = *large.dom.descendant_elements(large.document).ok().unwrap().last().unwrap();
+    let mut finder = Finder::new(&selectors, &large.dom);
+    assert!(finder.matches_one(0, last) == Ok(false) && finder.steps() < 2_000 * 4 * 4);
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn what_walks_leave_out_is_noted_once_they_are_long() {
+    // Each walk goes to the first of the row, so all together would be a square: from some place on the whole tree is worked out, once.
+    let row = |count: usize| -> Tree { tree(repeated("<ul>", "<li class=x></li><b></b>", count, "</ul>").as_str()) };
+    let (small, large) = (row(200), row(2_000));
+    for text in ["q ~ *", "q ~ li ~ b", "ul:first-child > .x ~ b, q ~ b ~ li"] {
+        let selectors = read(text);
+        let steps = |t: &Tree| -> u64 {
+            let mut kept = Finder::new(&selectors, &t.dom);
+            let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+            // Before, while and after it is noted, one finder says what a new one does.
+            for turn in 0..2 {
+                for (at, &element) in elements.iter().enumerate() {
+                    let got = kept.matches(element);
+                    if at < 40 || at > elements.len().saturating_sub(40) || turn == 1 && at < 300 {
+                        assert!(got == Finder::new(&selectors, &t.dom).matches(element));
+                    }
+                    assert!(got.is_ok());
+                }
+            }
+            kept.steps()
+        };
+        let (few, many) = (steps(&small), steps(&large));
+        if many > few.saturating_mul(12) {
+            eprintln!("{text}: {few}, then {many}");
+            panic!("it grows with more than the tree")
+        }
+    }
 }
 
 /// So many `x`.

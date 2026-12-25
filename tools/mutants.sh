@@ -111,7 +111,7 @@ mutant heading-float what_is_no_selector_is_refused_with_its_place parse.rt 'if 
 mutant reach-later has_looks_down_and_ahead parse.rt 'later = later || is_has;' 'later = false;'
 mutant reach-below has_looks_down_and_ahead parse.rt 'Combinator::Child => depth = depth.saturating_add(1),' 'Combinator::Child => {}'
 mutant reach-all has_looks_down_and_ahead parse.rt 'data.needs.all = data.needs.all || !is_here;' 'data.needs.all = false;'
-mutant reach-siblings combinators_and_logic_match parse.rt 'complex.needs.siblings = complex.needs.siblings || siblings;' ''
+mutant reach-siblings random_selectors_match_what_the_standard_says parse.rt 'complex.needs.siblings = complex.needs.siblings || siblings;' ''
 mutant reach-nth places_among_siblings_match parse.rt ' || matches!(list.role, Role::Nth { .. });' ';'
 mutant lists-order random_selectors_match_what_the_standard_says parse.rt 'for &list in complex.lists.iter().rev() {' 'for &list in complex.lists.iter() {'
 mutant weight-where selectors_are_weighed parse.rt 'Simple::List { kind: ListKind::Where, .. } => Specificity::ZERO,' 'Simple::List { kind: ListKind::Where, list } => of_list(*list),'
@@ -204,8 +204,8 @@ mutant dir-half half_a_surrogate_pair_is_left_to_right facts.rt '            Som
 mutant offset-reset headings_match_with_their_offsets facts.rt '                offset = 0;' ''
 mutant offset-most headings_match_with_their_offsets facts.rt '.min(9) as i64' '.min(99) as i64'
 mutant offset-minus headings_match_with_their_offsets facts.rt 'if is_minus && value != Some(0) { None } else { value }' 'value'
-mutant child-as-descendant combinators_and_logic_match region.rt 'Combinator::Child => column.has(entry.parent),' 'Combinator::Child => column.has(entry.parent) || out.has(entry.parent),'
-mutant descendant-as-child combinators_and_logic_match region.rt 'Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),' 'Combinator::Descendant => column.has(entry.parent),'
+mutant child-as-descendant random_selectors_match_what_the_standard_says region.rt 'Combinator::Child => column.has(entry.parent),' 'Combinator::Child => column.has(entry.parent) || out.has(entry.parent),'
+mutant descendant-as-child random_selectors_match_what_the_standard_says region.rt 'Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),' 'Combinator::Descendant => column.has(entry.parent),'
 mutant subsequent-as-next siblings_far_apart_are_found region.rt 'Combinator::SubsequentSibling => column.has(entry.previous) || out.has(entry.previous),' 'Combinator::SubsequentSibling => column.has(entry.previous),'
 mutant has-child-deep has_looks_down_and_ahead region.rt 'Combinator::Child => (entry.parent, false),' 'Combinator::Child => (entry.parent, true),'
 mutant has-deep-child has_looks_down_and_ahead region.rt 'Combinator::Descendant => (entry.parent, true),' 'Combinator::Descendant => (entry.parent, false),'
@@ -301,6 +301,27 @@ mutant search-case parts_are_found_in_a_text_as_by_trying_everything text.rt '(a
 mutant address-once a_long_address_is_kept_once parse.rt 'compound.default = Some(namespace.clone());' 'compound.default = Some(Known { number: namespace.number, namespace: std::sync::Arc::new((*namespace.namespace).clone()) });'
 mutant address-number names_are_of_their_namespaces namespaces.rt 'number: self.addresses.len().saturating_add(1),' 'number: 1,'
 mutant part-top a_part_of_other_selectors_has_its_own_answer parse.rt '                data.top = top;' '                data.top = 0;'
+mutant walk-nearest-up combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << index);' '                    matched = matched | (1u64 << index);
+                    up_any = up_any & !matched;'
+mutant walk-nearest-left combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << index);' '                    matched = matched | (1u64 << index);
+                    left_any = left_any & !matched;'
+mutant walk-next-stays combinators_of_all_kinds_match_among_equal_siblings find.rt '            left_next = 0;
+' ''
+mutant walk-parent-stays combinators_of_all_kinds_match_among_equal_siblings find.rt '                up_next = 0;
+' ''
+mutant walk-left-above combinators_of_all_kinds_match_among_equal_siblings find.rt '                left_any = 0;
+' ''
+mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && spent' 'if false && spent'
+mutant walk-uncounted what_walks_leave_out_is_noted_once_they_are_long find.rt 'if self.walked <= self.dom.live() {' 'if true {'
+mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt ' && !matches!(scope, Scope::Virtual(_)) {' ' {'
+mutant plain-not combinators_and_logic_match find.rt '!= (*kind == ListKind::Not),' '!= false,'
+mutant plain-compounds random_selectors_match_what_the_standard_says parse.rt 'if complex.end.saturating_sub(complex.start) > 1 {' 'if false {'
+mutant plain-lists random_selectors_match_what_the_standard_says parse.rt 'if let Simple::List { .. } | Simple::Nth { list: Some(_), .. } = simple {' 'if let Simple::PseudoElement(_) = simple {'
+mutant neighbour-text places_among_siblings_match facts.rt '        if dom.node(sibling)?.is_element() {
+            return Ok(Some(sibling));
+        }' '        return Ok(Some(sibling));'
+mutant neighbour-last scope_is_what_each_function_says facts.rt '    let Some(parent) = dom.parent(id)? else { return Ok(true) };' '    let Some(parent) = dom.parent(id)? else { return Ok(false) };'
+mutant first-by-table one_question_looks_no_further_than_it_has_to facts.rt 'PseudoClass::FirstChild => Ok(previous(meter, dom, id)?.is_none()),' 'PseudoClass::FirstChild => Ok(spot(facts, meter, dom, id)?.first == 1),'
 
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?

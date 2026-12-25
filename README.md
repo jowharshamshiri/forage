@@ -154,7 +154,9 @@ A step is about one look at one element, by one simple selector or one combinato
 - **Not covered: `matches_part`** for a part with selectors as its argument, such as `:has()` or `:nth-child(… of …)`. Each call takes steps as the whole tree times the selector that the part is in, and keeps nothing: asked of every element, that is a square. For all other
   parts it is one look at the element. For many elements, read the part as a selector of its own and ask a `Finder` with that.
 - **`:enabled` and `:disabled` on an `option` or `optgroup`** look at its ancestors up to the `select`, at most 256, for each one anew.
-- **One question** about one element mostly costs its ancestors and no more: the last compound refuses most, and only `+`, `~`, `of` and `:has()` look further.
+- **One question** about one element asks its last compound first, which refuses most. Then it walks from the element: to the siblings before it if there is a `+` or `~`, and to its ancestors, as far as a compound is still waited for. It never comes back to try another way, since it
+  follows all of them at once. So it takes at most the elements that it walks over times the compounds that it waits for, a step for each element and for each simple selector tried there. `li + li` looks at one sibling, however many there are.
+  `:has()`, `of S`, and an `:is()`, `:where()` or `:not()` with combinators or lists in it need more: the ancestors with their siblings, or for `:has()` what it can reach.
 - **The limit** is `MAX_STEPS` for each `Finder`, some seconds of work, or what `with_max_steps` says. `steps` tells how many it took.
 
 100,000 elements, the best of three, for the slowest of three shapes of tree:
@@ -186,10 +188,10 @@ A step is about one look at one element, by one simple selector or one combinato
   | 18 of `css/selectors/parsing` | 286 | 19 with `:host` or `::part`. The files on `::part()`, `::slotted()` and `:state()` are not here |
   | 4 of `css/selectors` that list what is found: `has-basic`, `has-relative-argument`, `has-argument-with-explicit-scope`, `is-where-basic` | 81 | The other pages need styles or a script |
 
-- The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees.
+- The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees, and 4,000 with all four combinators on 500 trees of equal siblings.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 151 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 165 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
