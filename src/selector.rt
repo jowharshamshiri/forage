@@ -266,7 +266,9 @@ impl Selectors {
     }
 
     /// Reads the tokens from the number `start` to before `end` of a text that is read already, such as the prelude of a rule, whose
-    /// `indices` are these. Places in errors are bytes of that text.
+    /// `indices` are these. They are numbers of tokens and not places in the text. The error is `BadRange` if `start` is behind `end`, if `end`
+    /// is more than `css.len()`, or if a bracket is opened between them and closed beyond. Places in errors are bytes from the start of that
+    /// text, not from `start`.
     pub fn from_css(css: &Css, start: usize, end: usize, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
         parse::tokens(css, start, end, namespaces)
     }

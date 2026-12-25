@@ -203,6 +203,7 @@ fn names_ids_classes_and_attributes_match() {
     expect(&t, "[title$='']", "");
     expect(&t, "[title*='-']", "s");
     expect(&t, "[title*='']", "");
+    expect(&t, "[title*=US]", "s");
     expect(&t, "[title*=nn]", "");
     expect(&t, "[class~=x]", "a");
     expect(&t, "[class~='x y']", "");
@@ -275,6 +276,8 @@ fn has_looks_down_and_ahead() {
     expect(&t, "p:has(~ span)", "p1 p2");
     expect(&t, ":has(em)", "h a");
     expect(&t, "html:has(> em)", "");
+    // Only children count, though the other selector looks further down.
+    expect(&t, ":has(> em, q q)", "a");
     expect(&t, "div:has(~ ul .y)", "a");
     expect(&t, "div:has(+ ul > .y + li)", "a");
     expect(&t, "div:has(+ ul > p)", "");
@@ -365,15 +368,15 @@ fn directions_match_as_html_says() {
         "<html id=h><div id=a dir=rtl><p id=b>x</p><p id=c dir=LTR>y</p><bdi id=d>\u{5E9}\u{5DC}</bdi><span id=e dir=auto>abc</span>\
 <span id=f dir=auto>!<b id=k dir=ltr>abc</b><i id=m>\u{5E9}</i></span><p id=g dir=foo>z</p><span id=i dir=auto>123 <bdi id=j>abc</bdi></span>\
 <input id=n type=tel/><input id=o/><textarea id=q dir=auto>\u{627}</textarea><input id=v dir=auto value=\u{627}/><input id=w type=checkbox dir=auto value=\u{627}/></div>\
-<p id=z dir=auto>\u{10800}</p></html>",
+<p id=z dir=auto>\u{10800}</p><bdi id=x>\u{5E9}</bdi><p id=y dir=auto><bdi>\u{5E9}</bdi>abc</p></html>",
     );
-    expect(&t, ":dir(rtl)", "a b d f m g o q v z");
-    expect(&t, ":dir(LTR)", "h c e k i j n w");
+    expect(&t, "[id]:dir(rtl)", "a b d f m g o q v z x");
+    expect(&t, "[id]:dir(LTR)", "h c e k i j n w y");
     expect(&t, ":dir(foo)", "");
     let mut state = State::new();
     state.set_value_rtl(by_id(&t.dom, t.document, "v"), false);
     state.set_value_rtl(by_id(&t.dom, t.document, "e"), true);
-    assert!(found_with(&t, &state, &read(":dir(rtl)"), t.document).as_str() == "a b d f m g o q z");
+    assert!(found_with(&t, &state, &read("[id]:dir(rtl)"), t.document).as_str() == "a b d f m g o q z x");
     assert!(is_rtl(&t.dom, &state, by_id(&t.dom, t.document, "v")) == Ok(false));
     assert!(is_rtl(&t.dom, &State::new(), by_id(&t.dom, t.document, "v")) == Ok(true));
 }
@@ -401,10 +404,10 @@ fn half_a_surrogate_pair_is_left_to_right() {
 fn headings_match_with_their_offsets() {
     let t = tree(
         "<h1 id=a/><h2 id=b/><p id=c/><section id=s headingoffset=1><h3 id=d/><div id=v headingoffset=' +7x' headingreset><h6 id=e/><h1 id=f/></div>\
-<div id=w headingoffset=-1><h1 id=g headingoffset=99999999999999999999999/></div></section><svg:h1 id=n/>",
+<div id=w headingoffset=-1><h1 id=g headingoffset=99999999999999999999999/><h1 id=k/></div></section><svg:h1 id=n/>",
     );
-    expect(&t, ":heading", "a b d e f g");
-    expect(&t, ":heading(2, 4)", "b d");
+    expect(&t, ":heading", "a b d e f g k");
+    expect(&t, ":heading(2, 4)", "b d k");
     expect(&t, ":heading(9)", "e g");
     expect(&t, ":heading(8)", "f");
     expect(&t, ":heading(0, -1, 99999999999999999999)", "");
@@ -523,6 +526,8 @@ fn a_fragment_as_the_scope_is_no_element() {
     }
     assert!(found(":first-child").as_str() == "1 2 4");
     assert!(found("a:nth-last-child(1 of a)").as_str() == "2 4 5");
+    // The topmost ones are siblings, also where it is not the scope.
+    assert!(Finder::new(&read("a + b"), &t.dom).matches(by_id(&t.dom, fragment, "3")) == Ok(true));
     // It is not the scope when an element below it is asked about.
     let one = by_id(&t.dom, fragment, "1");
     assert!(Finder::new(&read(":scope > a"), &t.dom).matches(one) == Ok(false));
@@ -545,6 +550,7 @@ fn notes_do_not_outlive_their_scope() {
                 assert!(kept.matches(element) == Finder::new(&selectors, &t.dom).matches(element));
                 assert!(kept.closest(element) == Finder::new(&selectors, &t.dom).closest(element));
                 assert!(kept.all(element) == Finder::new(&selectors, &t.dom).all(element));
+                assert!(kept.all(t.document) == Finder::new(&selectors, &t.dom).all(t.document));
                 assert!(kept.matches_one(0, element) == Finder::new(&selectors, &t.dom).matches_one(0, element));
             }
         }
@@ -772,7 +778,21 @@ fn tokens_of_a_sheet_are_read_where_they_are() {
         Ok(_) => panic!("read"),
     }
     assert!(Selectors::from_css(&css, start, start + 6, &Namespaces::new()).ok().unwrap().to_string().as_str() == "a > .b");
-    assert!(Selectors::from_css(&css, 1_000, 2_000, &Namespaces::new()).is_err());
+    // Numbers that are no part of the text, or go through a pair of brackets, are an error, at the place where the part begins.
+    let of = |css: &snip::Css, start: usize, end: usize| -> Option<SelectorError> { Selectors::from_css(css, start, end, &Namespaces::new()).err() };
+    let bad = |at: usize| -> Option<SelectorError> { Some(SelectorError::new(SelectorErrorKind::BadRange, at)) };
+    let length = css.text().len();
+    assert!(of(&css, 1_000, 2_000) == bad(length) && of(&css, start, 1_000) == bad(11) && of(&css, end, start) == bad(css.get(end).unwrap().start()));
+    assert!(of(&css, usize::MAX, usize::MAX) == bad(length) && of(&css, 0, usize::MAX) == bad(0));
+    assert!(of(&css, start, start) == Some(SelectorError::new(SelectorErrorKind::Empty, 11)));
+    let css = snip::Css::new("\u{E9}:is(a, b) c").ok().unwrap();
+    assert!(of(&css, 0, css.len()).is_none() && of(&css, 0, 1).is_none());
+    for end in 3..8 {
+        assert!(of(&css, 0, end) == bad(0));
+    }
+    // What is within brackets is a part too, but a bracket that closes in it what was opened before stands wrong.
+    assert!(of(&css, 3, 7).is_none() && of(&css, 0, 8).is_none());
+    assert!(of(&css, 6, 8) == Some(SelectorError::new(SelectorErrorKind::Unexpected, css.get(7).unwrap().start())));
 }
 
 #[test]

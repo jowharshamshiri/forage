@@ -275,6 +275,9 @@ mutant state-value what_only_the_program_knows_is_in_the_state state.rt 'self.ta
 mutant view-of a_selector_can_be_taken_apart selector.rt 'Some(index) => Some(List { selectors: self.selectors, index: *index }),' 'Some(_) => None,'
 mutant view-forgiven a_selector_can_be_taken_apart parse.rt '                        data.end = data.start;' ''
 mutant from-css-end tokens_of_a_sheet_are_read_where_they_are parse.rt 'let values = css.between(start, end);' 'let values = css.between(start, css.len());'
+mutant from-css-order tokens_of_a_sheet_are_read_where_they_are parse.rt 'if start > end || end > css.len() {' 'if end > css.len() {'
+mutant from-css-past tokens_of_a_sheet_are_read_where_they_are parse.rt 'if start > end || end > css.len() {' 'if start > end {'
+mutant from-css-bracket tokens_of_a_sheet_are_read_where_they_are parse.rt 'if token.whole().indices().1 > end {' 'if false {'
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?
 (cd "$work" && "$root/tools/bazel.sh" shutdown)

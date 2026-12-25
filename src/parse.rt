@@ -49,9 +49,22 @@ pub(crate) fn text(text: &str, namespaces: &Namespaces) -> Result<Selectors, Sel
 }
 
 pub(crate) fn tokens(css: &Css, start: usize, end: usize, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
+    let place = match css.get(start) {
+        Some(token) => token.start(),
+        None => css.text().len(),
+    };
+    let bad = SelectorError::new(SelectorErrorKind::BadRange, place);
+    if start > end || end > css.len() {
+        return Err(bad);
+    }
     let out = Selectors { lists: Vec::new(), complexes: Vec::new(), compounds: Vec::new(), simples: Vec::new(), has_forgiven: false, has_scope: false };
     let mut reader = Reader { css, namespaces, jobs: Vec::new(), items: Vec::new(), errors: Vec::new(), out };
     let values = css.between(start, end);
+    for token in values.iter() {
+        if token.whole().indices().1 > end {
+            return Err(bad);
+        }
+    }
     reader.jobs.push(Job { values, role: Role::Whole, depth: 0, is_in_has: false, complex: usize::MAX, compound: usize::MAX });
     // Each list but the first is the argument of a function, which is a token.
     for index in 0..css.len().saturating_add(1) {

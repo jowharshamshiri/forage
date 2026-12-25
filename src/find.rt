@@ -116,7 +116,10 @@ impl<'a> Finder<'a> {
     }
 
     /// Whether a simple selector alone matches the element. It may be from any list of selectors. Without `with_scope`, `:scope` is the root
-    /// element. A pseudo-element is there for each element. For one with selectors as its argument, the whole tree is looked at each time.
+    /// element. A pseudo-element is there for each element.
+    ///
+    /// A part with selectors as its argument, such as `:has()` or `:nth-child(… of …)`, takes steps as the size of the whole tree times that of
+    /// the selector that it is in, in each call, and nothing of it is kept. To ask that of many elements, read the part as a selector of its own.
     pub fn matches_part(&mut self, part: Part<'_>, element: NodeId) -> Result<bool, FindError> {
         let scope = self.scope_or(Scope::Root)?;
         self.meter.spend(1)?;

@@ -30,6 +30,8 @@ pub enum SelectorErrorKind {
     NestedHas,
     /// More than `MAX_NESTING` lists in each other.
     TooDeep,
+    /// Numbers of tokens that are no part of the text, or that end within brackets that are opened among them.
+    BadRange,
     /// The text is longer than `snip::MAX_LENGTH`.
     TooLong,
 }
@@ -77,6 +79,7 @@ fn selector_text(error: SelectorError) -> &'static str {
         SelectorErrorKind::BadArgument => "not an argument for this pseudo-class",
         SelectorErrorKind::NestedHas => ":has() within :has()",
         SelectorErrorKind::TooDeep => "too many selector lists in each other",
+        SelectorErrorKind::BadRange => "a part that the text does not have",
         SelectorErrorKind::TooLong => "a text that is too long",
     }
 }
