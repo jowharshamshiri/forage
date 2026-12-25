@@ -1,0 +1,228 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes selectors as CSSOM says ("Serializing Selectors").
+
+use crate::selector::{AttributeTest, Combinator, ComplexData, ListData, ListKind, NthKind, PseudoClass, PseudoElement, Selectors, Shown, Simple};
+use snip::{escape_ident, escape_string};
+use std::vec::Vec;
+
+/// The text of the first list. The inner lists are written before those that they are in.
+pub(crate) fn text(selectors: &Selectors) -> String {
+    let mut written: Vec<String> = Vec::new();
+    for _ in 0..selectors.lists.len() {
+        written.push(String::new());
+    }
+    for index in (0..selectors.lists.len()).rev() {
+        if let Some(list) = selectors.lists.get(index) {
+            let text = list_text(selectors, *list, &written);
+            if let Some(place) = written.get_mut(index) {
+                *place = text;
+            }
+        }
+    }
+    match written.into_iter().next() {
+        Some(text) => text,
+        None => String::new(),
+    }
+}
+
+fn list_text(selectors: &Selectors, list: ListData, written: &Vec<String>) -> String {
+    let mut out = String::new();
+    for index in list.start..list.end {
+        if index > list.start {
+            out.push_str(", ");
+        }
+        if let Some(complex) = selectors.complexes.get(index) {
+            push_complex(&mut out, selectors, complex, written);
+        }
+    }
+    out
+}
+
+fn push_complex(out: &mut String, selectors: &Selectors, complex: &ComplexData, written: &Vec<String>) {
+    if let Some(text) = &complex.forgiven {
+        out.push_str(text.as_str());
+        return;
+    }
+    for index in complex.start..complex.end {
+        let is_first = index == complex.start;
+        if let Some(compound) = selectors.compounds.get(index) {
+            if !is_first {
+                out.push(' ');
+            }
+            // Only the first compound within `:has()` has one of these.
+            out.push_str(match compound.combinator {
+                Combinator::Descendant => "",
+                Combinator::Child => "> ",
+                Combinator::NextSibling => "+ ",
+                Combinator::SubsequentSibling => "~ ",
+            });
+        }
+        let simples = selectors.compound_simples(index);
+        for simple in simples {
+            push_simple(out, simple, simples.len() == 1, written);
+        }
+    }
+}
+
+fn push_simple(out: &mut String, simple: &Simple, is_alone: bool, written: &Vec<String>) {
+    match simple {
+        Simple::Type { shown, name, is_implied, .. } => {
+            if *is_implied && !is_alone {
+                return;
+            }
+            push_prefix(out, shown);
+            match name {
+                Some(name) => out.push_str(escape_ident(name.text.as_str()).as_str()),
+                None => out.push('*'),
+            }
+        }
+        Simple::Id(name) => {
+            out.push('#');
+            out.push_str(escape_ident(name.text.as_str()).as_str());
+        }
+        Simple::Class(name) => {
+            out.push('.');
+            out.push_str(escape_ident(name.text.as_str()).as_str());
+        }
+        Simple::Attribute { shown, name, test, value, any_case, .. } => {
+            out.push('[');
+            push_prefix(out, shown);
+            out.push_str(escape_ident(name.text.as_str()).as_str());
+            let sign = match test {
+                AttributeTest::Exists => "",
+                AttributeTest::Equals => "=",
+                AttributeTest::Includes => "~=",
+                AttributeTest::DashMatch => "|=",
+                AttributeTest::Prefix => "^=",
+                AttributeTest::Suffix => "$=",
+                AttributeTest::Substring => "*=",
+            };
+            if *test != AttributeTest::Exists {
+                out.push_str(sign);
+                out.push_str(escape_string(value.text.as_str()).as_str());
+                match any_case {
+                    Some(true) => out.push_str(" i"),
+                    Some(false) => out.push_str(" s"),
+                    None => {}
+                }
+            }
+            out.push(']');
+        }
+        Simple::PseudoClass(which) => {
+            out.push(':');
+            out.push_str(pseudo_class_name(*which));
+        }
+        Simple::Dir(name) => {
+            out.push_str(":dir(");
+            out.push_str(escape_ident(name.text.as_str()).as_str());
+            out.push(')');
+        }
+        Simple::Heading(levels) => {
+            out.push_str(":heading(");
+            let mut is_first = true;
+            for level in levels.iter() {
+                if !is_first {
+                    out.push_str(", ");
+                }
+                is_first = false;
+                out.push_str(level.to_string().as_str());
+            }
+            out.push(')');
+        }
+        Simple::Nth { kind, a, b, list } => {
+            out.push_str(match kind {
+                NthKind::Child => ":nth-child(",
+                NthKind::LastChild => ":nth-last-child(",
+                NthKind::OfType => ":nth-of-type(",
+                NthKind::LastOfType => ":nth-last-of-type(",
+            });
+            push_nth(out, *a, *b);
+            if let Some(list) = list {
+                out.push_str(" of ");
+                push_list(out, *list, written);
+            }
+            out.push(')');
+        }
+        Simple::List { kind, list } => {
+            out.push_str(match kind {
+                ListKind::Is => ":is(",
+                ListKind::Where => ":where(",
+                ListKind::Not => ":not(",
+                ListKind::Has => ":has(",
+            });
+            push_list(out, *list, written);
+            out.push(')');
+        }
+        Simple::PseudoElement(which) => out.push_str(match which {
+            PseudoElement::Before => "::before",
+            PseudoElement::After => "::after",
+            PseudoElement::FileSelectorButton => "::file-selector-button",
+        }),
+    }
+}
+
+fn push_list(out: &mut String, list: usize, written: &Vec<String>) {
+    if let Some(text) = written.get(list) {
+        out.push_str(text.as_str());
+    }
+}
+
+fn push_prefix(out: &mut String, shown: &Shown) {
+    match shown {
+        Shown::No => {}
+        Shown::Any => out.push_str("*|"),
+        Shown::Empty => out.push('|'),
+        Shown::Prefix(prefix) => {
+            out.push_str(escape_ident(prefix.as_str()).as_str());
+            out.push('|');
+        }
+    }
+}
+
+fn push_nth(out: &mut String, a: i32, b: i32) {
+    if a == 0 {
+        out.push_str(b.to_string().as_str());
+        return;
+    }
+    if a == -1 {
+        out.push('-');
+    } else if a != 1 {
+        out.push_str(a.to_string().as_str());
+    }
+    out.push('n');
+    if b > 0 {
+        out.push('+');
+    }
+    if b != 0 {
+        out.push_str(b.to_string().as_str());
+    }
+}
+
+fn pseudo_class_name(which: PseudoClass) -> &'static str {
+    match which {
+        PseudoClass::Root => "root",
+        PseudoClass::Empty => "empty",
+        PseudoClass::Scope => "scope",
+        PseudoClass::FirstChild => "first-child",
+        PseudoClass::LastChild => "last-child",
+        PseudoClass::OnlyChild => "only-child",
+        PseudoClass::FirstOfType => "first-of-type",
+        PseudoClass::LastOfType => "last-of-type",
+        PseudoClass::OnlyOfType => "only-of-type",
+        PseudoClass::Hover => "hover",
+        PseudoClass::Active => "active",
+        PseudoClass::Focus => "focus",
+        PseudoClass::FocusVisible => "focus-visible",
+        PseudoClass::FocusWithin => "focus-within",
+        PseudoClass::Target => "target",
+        PseudoClass::Disabled => "disabled",
+        PseudoClass::Enabled => "enabled",
+        PseudoClass::Checked => "checked",
+        PseudoClass::Link => "link",
+        PseudoClass::AnyLink => "any-link",
+        PseudoClass::Visited => "visited",
+        PseudoClass::Heading => "heading",
+    }
+}

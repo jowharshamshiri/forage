@@ -1,0 +1,48 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The namespaces that the names in a selector may be in.
+
+use crate::text::units;
+use nest::name::Namespace;
+use std::vec::Vec;
+
+/// What the prefixes of names stand for, as `@namespace` rules declare it. `Namespaces::new()` has none, and then only `*|a` and `|a` have
+/// a prefix that is known.
+#[derive(Clone, Drop)]
+pub struct Namespaces {
+    default: Option<Namespace>,
+    prefixes: Vec<(String, Namespace)>,
+}
+
+impl Namespaces {
+    pub fn new() -> Namespaces {
+        Namespaces { default: None, prefixes: Vec::new() }
+    }
+
+    /// Element names without a prefix, and compounds without a name, are of `url` from now on. `""` is no namespace.
+    pub fn with_default(mut self, url: &str) -> Namespaces {
+        self.default = Some(Namespace::from_url(&units(url)));
+        self
+    }
+
+    /// `prefix` stands for `url`. The last one said of a prefix counts. Capitals and small letters are different.
+    pub fn with(mut self, prefix: &str, url: &str) -> Namespaces {
+        self.prefixes.push((prefix.to_string(), Namespace::from_url(&units(url))));
+        self
+    }
+
+    pub(crate) fn default_one(&self) -> Option<&Namespace> {
+        self.default.as_ref()
+    }
+
+    pub(crate) fn find(&self, prefix: &str) -> Option<&Namespace> {
+        let mut found: Option<&Namespace> = None;
+        for (known, namespace) in self.prefixes.iter() {
+            if known.as_str() == prefix {
+                found = Some(namespace);
+            }
+        }
+        found
+    }
+}

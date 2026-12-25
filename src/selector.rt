@@ -1,0 +1,491 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Selectors as they are kept, and the views through which a caller reads them.
+//!
+//! Everything lies in four flat lists, and names the others by their numbers. A selector list that a pseudo-class has as its argument is one
+//! more list, always behind the list that its owner is in. So going over the lists from the last to the first has the inner ones first, and
+//! nothing has to call itself.
+
+use crate::parse;
+use crate::write;
+use crate::{Namespaces, SelectorError};
+use nest::name::{DomString, Namespace};
+use snip::Css;
+use std::fmt::{self, Display, Formatter};
+use std::vec::Vec;
+
+/// How a compound stands to the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Combinator {
+    /// White space: somewhere within it.
+    Descendant,
+    /// `>`
+    Child,
+    /// `+`
+    NextSibling,
+    /// `~`
+    SubsequentSibling,
+}
+
+/// What an attribute selector asks of the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttributeTest {
+    /// `[a]`
+    Exists,
+    /// `[a=b]`
+    Equals,
+    /// `[a~=b]`
+    Includes,
+    /// `[a|=b]`
+    DashMatch,
+    /// `[a^=b]`
+    Prefix,
+    /// `[a$=b]`
+    Suffix,
+    /// `[a*=b]`
+    Substring,
+}
+
+/// The pseudo-classes without an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoClass {
+    Root,
+    Empty,
+    Scope,
+    FirstChild,
+    LastChild,
+    OnlyChild,
+    FirstOfType,
+    LastOfType,
+    OnlyOfType,
+    Hover,
+    Active,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+    Target,
+    Disabled,
+    Enabled,
+    Checked,
+    Link,
+    AnyLink,
+    Visited,
+    Heading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+    FileSelectorButton,
+}
+
+/// The pseudo-classes that count siblings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NthKind {
+    Child,
+    LastChild,
+    OfType,
+    LastOfType,
+}
+
+/// The pseudo-classes whose argument is a list of selectors and no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    Is,
+    Where,
+    Not,
+    Has,
+}
+
+/// How much a selector weighs against another: the ids first, then classes, attributes and pseudo-classes, then types and pseudo-elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Specificity {
+    ids: u32,
+    classes: u32,
+    types: u32,
+}
+
+impl Specificity {
+    pub(crate) const ZERO: Specificity = Specificity { ids: 0, classes: 0, types: 0 };
+
+    pub(crate) fn new(ids: u32, classes: u32, types: u32) -> Specificity {
+        Specificity { ids, classes, types }
+    }
+
+    pub fn ids(self) -> u32 {
+        self.ids
+    }
+
+    pub fn classes(self) -> u32 {
+        self.classes
+    }
+
+    pub fn types(self) -> u32 {
+        self.types
+    }
+
+    pub(crate) fn plus(self, other: Specificity) -> Specificity {
+        Specificity {
+            ids: self.ids.saturating_add(other.ids),
+            classes: self.classes.saturating_add(other.classes),
+            types: self.types.saturating_add(other.types),
+        }
+    }
+
+    pub(crate) fn or(self, other: Specificity) -> Specificity {
+        if self.is_less(other) { other } else { self }
+    }
+
+    fn is_less(self, other: Specificity) -> bool {
+        if self.ids != other.ids {
+            return self.ids < other.ids;
+        }
+        if self.classes != other.classes {
+            return self.classes < other.classes;
+        }
+        self.types < other.types
+    }
+}
+
+/// A name or a value, as it is written and as the tree has such texts.
+#[derive(Clone, Drop)]
+pub(crate) struct Word {
+    pub text: String,
+    pub units: DomString,
+}
+
+/// The namespaces that a name may be in.
+#[derive(Clone, Drop)]
+pub(crate) enum Space {
+    Any,
+    Of(Namespace),
+}
+
+/// How a name's prefix is written.
+#[derive(Clone, Drop)]
+pub(crate) enum Shown {
+    No,
+    Any,
+    Empty,
+    Prefix(String),
+}
+
+#[derive(Clone, Drop)]
+pub(crate) enum Simple {
+    /// A type selector, or a universal one without a name. `is_implied` says that a universal one can go unsaid beside others.
+    Type { space: Space, shown: Shown, name: Option<Word>, is_implied: bool },
+    Id(Word),
+    Class(Word),
+    Attribute { space: Space, shown: Shown, name: Word, test: AttributeTest, value: Word, any_case: Option<bool> },
+    PseudoClass(PseudoClass),
+    Dir(Word),
+    Heading(Vec<i64>),
+    /// `list` is the one behind `of`.
+    Nth { kind: NthKind, a: i32, b: i32, list: Option<usize> },
+    List { kind: ListKind, list: usize },
+    PseudoElement(PseudoElement),
+}
+
+#[derive(Clone, Drop)]
+pub(crate) struct CompoundData {
+    pub combinator: Combinator,
+    /// Its simple selectors.
+    pub start: usize,
+    pub end: usize,
+    /// The default namespace, where it holds for this compound though that names no type.
+    pub default: Option<Namespace>,
+}
+
+/// What of the tree around an element decides whether a selector matches it, beside its ancestors.
+#[derive(Clone, Copy)]
+pub(crate) struct Needs {
+    /// The siblings of it and of its ancestors.
+    pub siblings: bool,
+    /// How many levels below it.
+    pub below: usize,
+    /// Its later siblings and what is below them.
+    pub later: bool,
+    /// Anything.
+    pub all: bool,
+}
+
+#[derive(Clone, Drop)]
+pub(crate) struct ComplexData {
+    /// Its compounds.
+    pub start: usize,
+    pub end: usize,
+    /// For an item that a list forgave: its text, and it matches nothing.
+    pub forgiven: Option<String>,
+    pub weight: Specificity,
+    pub pseudo_element: Option<PseudoElement>,
+    /// For a selector of the first list: the lists within it, the inner ones first, and what it needs.
+    pub lists: Vec<usize>,
+    pub needs: Needs,
+}
+
+/// Whose argument a list is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Whole,
+    Of(ListKind),
+    Nth { kind: NthKind, a: i32, b: i32 },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ListData {
+    /// Its selectors.
+    pub start: usize,
+    pub end: usize,
+    pub role: Role,
+    /// Where it is in the `lists` of the selector of the first list that it is within.
+    pub place: usize,
+}
+
+/// A list of selectors, such as `a:hover, .b > c`. `to_string` writes it as CSSOM does, which reads back as the same.
+#[derive(Clone, Drop)]
+pub struct Selectors {
+    pub(crate) lists: Vec<ListData>,
+    pub(crate) complexes: Vec<ComplexData>,
+    pub(crate) compounds: Vec<CompoundData>,
+    pub(crate) simples: Vec<Simple>,
+    pub(crate) has_forgiven: bool,
+    pub(crate) has_scope: bool,
+}
+
+impl Selectors {
+    /// Reads a list of selectors that has no namespace prefixes but `*|` and `|`.
+    pub fn parse(text: &str) -> Result<Selectors, SelectorError> {
+        parse::text(text, &Namespaces::new())
+    }
+
+    /// Reads a list of selectors whose prefixes stand for these namespaces.
+    pub fn parse_with(text: &str, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
+        parse::text(text, namespaces)
+    }
+
+    /// Reads the tokens from the number `start` to before `end` of a text that is read already, such as the prelude of a rule, whose
+    /// `indices` are these. Places in errors are bytes of that text.
+    pub fn from_css(css: &Css, start: usize, end: usize, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
+        parse::tokens(css, start, end, namespaces)
+    }
+
+    /// How many selectors the list has: one at least.
+    pub fn len(&self) -> usize {
+        match self.lists.first() {
+            Some(list) => list.end.saturating_sub(list.start),
+            None => 0,
+        }
+    }
+
+    pub fn get(&self, index: usize) -> Option<Selector<'_>> {
+        if index < self.len() { Some(Selector { selectors: self, index }) } else { None }
+    }
+
+    pub fn iter(&self) -> Iter<'_>
+        ensures ends { specs.span result.at result.end < specs.endless }
+    {
+        Iter { selectors: self, at: 0, end: self.count() }
+    }
+
+    fn count(&self) -> u32 {
+        let count = self.len();
+        if count < 0xFFFF_FFFF { count as u32 } else { 0xFFFF_FFFF }
+    }
+
+    /// Whether an `:is()` or `:where()` anywhere in it left something out that is no selector it knows, or is empty. CSS's `@supports selector()`
+    /// holds for one selector for which this is false.
+    pub fn has_forgiven(&self) -> bool {
+        self.has_forgiven
+    }
+
+    /// The selector of the first list that a list is within.
+    pub(crate) fn top_of(&self, list: usize) -> Option<usize> {
+        for index in 0..self.len() {
+            if let Some(complex) = self.complexes.get(index) {
+                for &inner in complex.lists.iter() {
+                    if inner == list {
+                        return Some(index);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn compound_simples(&self, index: usize) -> &[Simple] {
+        match self.compounds.get(index) {
+            Some(compound) => self.simples.get(compound.start..compound.end).unwrap_or(&[]),
+            None => &[],
+        }
+    }
+}
+
+impl Display for Selectors {
+    // It writes some text, whatever the selectors, so writing it into a string never fails.
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let text = write::text(self);
+        f.write_str(text.as_str())
+    }
+}
+
+/// The selectors of a list, in order.
+#[derive(Clone, Copy)]
+pub struct Iter<'s> {
+    selectors: &'s Selectors,
+    at: u32,
+    end: u32,
+}
+
+impl<'s> Iterator for Iter<'s> {
+    type Item = Selector<'s>;
+
+    ghost next_gives = { specs.Lifted specs.Gives_selector };
+    ghost remaining = { specs.selectors_left };
+
+    fn next(&mut self) -> Option<Selector<'s>> {
+        if self.at < self.end {
+            let index = self.at as usize;
+            self.at += 1;
+            return Some(Selector { selectors: self.selectors, index });
+        }
+        None
+    }
+}
+
+/// One selector of a list: compounds with combinators between them.
+#[derive(Clone, Copy)]
+pub struct Selector<'s> {
+    selectors: &'s Selectors,
+    index: usize,
+}
+
+impl<'s> Selector<'s> {
+    pub fn specificity(self) -> Specificity {
+        match self.selectors.complexes.get(self.index) {
+            Some(complex) => complex.weight,
+            None => Specificity::ZERO,
+        }
+    }
+
+    /// The pseudo-element that it ends in.
+    pub fn pseudo_element(self) -> Option<PseudoElement> {
+        self.selectors.complexes.get(self.index)?.pseudo_element
+    }
+
+    /// Its compounds, from left to right. One that an `:is()` or `:where()` left out has none.
+    pub fn compounds(self) -> Vec<Compound<'s>> {
+        let mut out: Vec<Compound<'s>> = Vec::new();
+        if let Some(complex) = self.selectors.complexes.get(self.index) {
+            for index in complex.start..complex.end {
+                out.push(Compound { selectors: self.selectors, index });
+            }
+        }
+        out
+    }
+}
+
+/// A compound: simple selectors that one element has to match all of.
+#[derive(Clone, Copy)]
+pub struct Compound<'s> {
+    selectors: &'s Selectors,
+    index: usize,
+}
+
+impl<'s> Compound<'s> {
+    /// How it stands to the compound before it. The first of a selector says `Descendant`, but in `:has()`, where it stands so to the element
+    /// that has the `:has()`.
+    pub fn combinator(self) -> Combinator {
+        match self.selectors.compounds.get(self.index) {
+            Some(compound) => compound.combinator,
+            None => Combinator::Descendant,
+        }
+    }
+
+    pub fn parts(self) -> Vec<Part<'s>> {
+        let mut out: Vec<Part<'s>> = Vec::new();
+        if let Some(compound) = self.selectors.compounds.get(self.index) {
+            for index in compound.start..compound.end {
+                out.push(Part { selectors: self.selectors, index });
+            }
+        }
+        out
+    }
+}
+
+/// A simple selector, such as `.a` or `:hover`. `kind` tells what it is.
+#[derive(Clone, Copy)]
+pub struct Part<'s> {
+    pub(crate) selectors: &'s Selectors,
+    pub(crate) index: usize,
+}
+
+/// What a simple selector is. Names are as they are written, with their escapes read.
+#[derive(Clone, Copy)]
+pub enum PartKind<'s> {
+    /// A name of elements.
+    Type(&'s str),
+    /// `*`
+    Universal,
+    Id(&'s str),
+    Class(&'s str),
+    Attribute { name: &'s str, test: AttributeTest, value: &'s str },
+    PseudoClass(PseudoClass),
+    /// `:dir()`
+    Dir(&'s str),
+    /// `:heading()` with the levels that it names.
+    Heading(&'s [i64]),
+    /// `:nth-child(an+b)` and the like. `of` is the list behind `of`.
+    Nth { kind: NthKind, a: i32, b: i32, of: Option<List<'s>> },
+    /// `:is()` and the like.
+    Selectors { kind: ListKind, list: List<'s> },
+    PseudoElement(PseudoElement),
+}
+
+impl<'s> Part<'s> {
+    pub fn kind(self) -> PartKind<'s> {
+        let Some(simple) = self.selectors.simples.get(self.index) else { return PartKind::Universal };
+        match simple {
+            Simple::Type { name: Some(name), .. } => PartKind::Type(name.text.as_str()),
+            Simple::Type { name: None, .. } => PartKind::Universal,
+            Simple::Id(name) => PartKind::Id(name.text.as_str()),
+            Simple::Class(name) => PartKind::Class(name.text.as_str()),
+            Simple::Attribute { name, test, value, .. } => PartKind::Attribute { name: name.text.as_str(), test: *test, value: value.text.as_str() },
+            Simple::PseudoClass(which) => PartKind::PseudoClass(*which),
+            Simple::Dir(name) => PartKind::Dir(name.text.as_str()),
+            Simple::Heading(levels) => PartKind::Heading(levels.as_slice()),
+            Simple::Nth { kind, a, b, list } => {
+                let of = match list {
+                    Some(index) => Some(List { selectors: self.selectors, index: *index }),
+                    None => None,
+                };
+                PartKind::Nth { kind: *kind, a: *a, b: *b, of }
+            }
+            Simple::List { kind, list } => PartKind::Selectors { kind: *kind, list: List { selectors: self.selectors, index: *list } },
+            Simple::PseudoElement(which) => PartKind::PseudoElement(*which),
+        }
+    }
+}
+
+/// The list of selectors that a pseudo-class has as its argument.
+#[derive(Clone, Copy)]
+pub struct List<'s> {
+    selectors: &'s Selectors,
+    index: usize,
+}
+
+impl<'s> List<'s> {
+    /// Its selectors, in order, with those that were left out, which have no compounds.
+    pub fn selectors(self) -> Vec<Selector<'s>> {
+        let mut out: Vec<Selector<'s>> = Vec::new();
+        if let Some(list) = self.selectors.lists.get(self.index) {
+            for index in list.start..list.end {
+                out.push(Selector { selectors: self.selectors, index });
+            }
+        }
+        out
+    }
+}

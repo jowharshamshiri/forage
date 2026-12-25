@@ -1,0 +1,9 @@
+module(name = "can.forage")
+
+bazel_dep(name = "rattle", version = "0.3.58")
+
+bazel_dep(name = "can.nest", version = "0.2.60", repo_name = "nest")
+
+bazel_dep(name = "can.snip", version = "0.5.110", repo_name = "snip")
+
+bazel_dep(name = "can.unicoil", version = "0.2.59", repo_name = "unicoil")

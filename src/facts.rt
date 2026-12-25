@@ -1,0 +1,826 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What simple selectors ask of an element and its tree. What takes a walk up the tree or over siblings is kept, so it is found once.
+
+use crate::selector::{AttributeTest, NthKind, PseudoClass, Simple, Space, Word};
+use crate::state::State;
+use crate::text::{contains, has_space, has_word, is_lower_of, is_part, is_same};
+use crate::FindError;
+use nest::name::{self, DomString, Namespace};
+use nest::node::{Dom, Element, Exception, Kind, MAX_DEPTH, Mode, NodeId};
+use std::collections::HashMap;
+use std::vec::Vec;
+use unicoil::{BidiClass, bidi_class};
+
+/// Counts the steps of a search.
+#[derive(Clone, Copy)]
+pub(crate) struct Meter {
+    pub spent: u64,
+    pub limit: u64,
+}
+
+impl Meter {
+    /// Fails if there were too many, now and from then on.
+    pub fn spend(&mut self, steps: usize) -> Result<(), FindError> {
+        self.spent = self.spent.saturating_add(steps as u64);
+        if self.spent > self.limit { Err(FindError::TooMuchWork) } else { Ok(()) }
+    }
+}
+
+/// What `:scope` stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// The root element of a document.
+    Root,
+    Element(NodeId),
+    /// A fragment, or another node that is no element.
+    Virtual(NodeId),
+}
+
+/// Where a child is among its element siblings, from 1, and among those of its type, from both ends.
+#[derive(Clone, Copy)]
+struct Spot {
+    first: usize,
+    last: usize,
+    first_of_type: usize,
+    last_of_type: usize,
+}
+
+const ALONE: Spot = Spot { first: 1, last: 1, first_of_type: 1, last_of_type: 1 };
+
+#[derive(Drop)]
+pub(crate) struct Facts {
+    /// The elements of the state with their ancestors, in the order of their numbers.
+    hover: Option<Vec<NodeId>>,
+    active: Option<Vec<NodeId>>,
+    focus: Option<Vec<NodeId>>,
+    /// By parent, for each of its children.
+    spots: HashMap<NodeId, Vec<Spot>>,
+    /// Whether an element is right to left, and within a disabled `fieldset`, and the sum of the heading offsets that count for it.
+    is_rtl: HashMap<NodeId, bool>,
+    is_barred: HashMap<NodeId, bool>,
+    offsets: HashMap<NodeId, usize>,
+    /// Whether a control has `disabled`, and the first `legend` of a `fieldset`.
+    has_disabled: HashMap<NodeId, bool>,
+    legends: HashMap<NodeId, Option<NodeId>>,
+}
+
+/// What a question is asked with.
+#[derive(Clone, Copy)]
+pub(crate) struct Sight<'a> {
+    pub dom: &'a Dom,
+    pub state: Option<&'a State>,
+    pub scope: Scope,
+}
+
+impl Facts {
+    pub fn new() -> Facts {
+        Facts {
+            hover: None,
+            active: None,
+            focus: None,
+            spots: HashMap::new(),
+            is_rtl: HashMap::new(),
+            is_barred: HashMap::new(),
+            offsets: HashMap::new(),
+            has_disabled: HashMap::new(),
+            legends: HashMap::new(),
+        }
+    }
+}
+
+/// Whether an element matches a simple selector that has no list of others. One that has is not for here, and does not match.
+pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, simple: &Simple, id: NodeId) -> Result<bool, FindError> {
+    let dom = sight.dom;
+    let element = dom.element(id)?;
+    meter.spend(1)?;
+    match simple {
+        Simple::Type { space, name, .. } => {
+            if !is_in(space, &element.namespace) {
+                return Ok(false);
+            }
+            let Some(name) = name else { return Ok(true) };
+            meter.spend(units_steps(name.units.len()))?;
+            if element.namespace.is_html() && is_html_document(dom, id)? {
+                Ok(is_lower_of(element.local.as_slice(), name.units.as_slice()))
+            } else {
+                Ok(element.local == name.units)
+            }
+        }
+        Simple::Id(name) => {
+            let Some(value) = attribute(element, meter, b"id")? else { return Ok(false) };
+            meter.spend(units_steps(name.units.len()))?;
+            Ok(is_same(value, name.units.as_slice(), is_quirky(dom, id)?))
+        }
+        Simple::Class(name) => {
+            let Some(value) = attribute(element, meter, b"class")? else { return Ok(false) };
+            meter.spend(units_steps(value.len()))?;
+            Ok(has_word(value, name.units.as_slice(), is_quirky(dom, id)?))
+        }
+        Simple::Attribute { space, name, test, value, any_case, .. } => {
+            let is_html = element.namespace.is_html() && is_html_document(dom, id)?;
+            for found in element.attributes.iter() {
+                meter.spend(1)?;
+                let has_name = if is_html { is_lower_of(found.local.as_slice(), name.units.as_slice()) } else { found.local == name.units };
+                if !has_name || !is_in(space, &found.namespace) {
+                    continue;
+                }
+                let any_case = match any_case {
+                    Some(said) => *said,
+                    None => is_html && found.namespace.is_none() && has_any_case(found.local.as_slice()),
+                };
+                let steps = if *test == AttributeTest::Substring {
+                    found.value.len().saturating_mul(value.units.len().saturating_add(1))
+                } else {
+                    found.value.len()
+                };
+                meter.spend(units_steps(steps))?;
+                if has_value(*test, found.value.as_slice(), value, any_case) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Simple::PseudoElement(_) => Ok(true),
+        Simple::PseudoClass(which) => pseudo_class(facts, meter, sight, *which, id),
+        Simple::Dir(name) => {
+            if name.text.as_str().eq_ignore_ascii_case("ltr") {
+                Ok(!is_right_to_left(facts, meter, sight, id)?)
+            } else if name.text.as_str().eq_ignore_ascii_case("rtl") {
+                is_right_to_left(facts, meter, sight, id)
+            } else {
+                Ok(false)
+            }
+        }
+        Simple::Heading(levels) => {
+            let Some(rank) = heading_rank(dom, id)? else { return Ok(false) };
+            meter.spend(levels.len())?;
+            let level = rank.saturating_add(heading_offset(facts, meter, dom, id)?).min(9) as i64;
+            for &wanted in levels.iter() {
+                if wanted == level {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Simple::Nth { kind, a, b, list: None } => {
+            let spot = spot(facts, meter, dom, id)?;
+            Ok(is_nth(*a, *b, match kind {
+                NthKind::Child => spot.first,
+                NthKind::LastChild => spot.last,
+                NthKind::OfType => spot.first_of_type,
+                NthKind::LastOfType => spot.last_of_type,
+            }))
+        }
+        Simple::Nth { .. } | Simple::List { .. } => Ok(false),
+    }
+}
+
+/// What comparing so many characters counts as: they are compared much faster than anything else is done.
+fn units_steps(units: usize) -> usize {
+    units / 16
+}
+
+fn is_in(space: &Space, namespace: &Namespace) -> bool {
+    match space {
+        Space::Any => true,
+        Space::Of(wanted) => wanted == namespace,
+    }
+}
+
+/// The value of the attribute of an element that has no namespace and this name.
+fn attribute<'e>(element: &'e Element, meter: &mut Meter, local: &[u8]) -> Result<Option<&'e [u16]>, FindError> {
+    for found in element.attributes.iter() {
+        meter.spend(1)?;
+        if found.namespace.is_none() && name::is(found.local.as_slice(), local) {
+            return Ok(Some(found.value.as_slice()));
+        }
+    }
+    Ok(None)
+}
+
+fn is_html_document(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    match &dom.node(dom.node_document(id)?)?.kind {
+        Kind::Document(document) => Ok(document.html),
+        _ => Ok(false),
+    }
+}
+
+fn is_quirky(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    match &dom.node(dom.node_document(id)?)?.kind {
+        Kind::Document(document) => Ok(document.mode == Mode::Quirks),
+        _ => Ok(false),
+    }
+}
+
+fn has_value(test: AttributeTest, value: &[u16], wanted: &Word, any_case: bool) -> bool {
+    let part = wanted.units.as_slice();
+    match test {
+        AttributeTest::Exists => true,
+        AttributeTest::Equals => is_same(value, part, any_case),
+        AttributeTest::Includes => !has_space(part) && has_word(value, part, any_case),
+        AttributeTest::DashMatch => is_same(value, part, any_case) || (value.get(part.len()) == Some(&0x2D) && is_part(value, 0, part.len(), part, any_case)),
+        AttributeTest::Prefix => !part.is_empty() && is_part(value, 0, part.len(), part, any_case),
+        AttributeTest::Suffix => match value.len().checked_sub(part.len()) {
+            Some(start) => !part.is_empty() && is_part(value, start, value.len(), part, any_case),
+            None => false,
+        },
+        AttributeTest::Substring => !part.is_empty() && contains(value, part, any_case),
+    }
+}
+
+/// The attributes whose values have no case on HTML elements in HTML documents (HTML Standard, "Case-sensitivity of selectors").
+fn has_any_case(local: &[u16]) -> bool {
+    let names: [&[u8]; 46] = [
+        b"accept", b"accept-charset", b"align", b"alink", b"axis", b"bgcolor", b"charset", b"checked", b"clear",
+        b"codetype", b"color", b"compact", b"declare", b"defer", b"dir", b"direction", b"disabled", b"enctype",
+        b"face", b"frame", b"hreflang", b"http-equiv", b"lang", b"language", b"link", b"media", b"method",
+        b"multiple", b"nohref", b"noresize", b"noshade", b"nowrap", b"readonly", b"rel", b"rev", b"rules", b"scope",
+        b"scrolling", b"selected", b"shape", b"target", b"text", b"type", b"valign", b"valuetype", b"vlink",
+    ];
+    for known in names {
+        if name::is(local, known) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether some n from 0 on has an + b = index.
+pub(crate) fn is_nth(a: i32, b: i32, index: usize) -> bool {
+    let Ok(index) = i64::try_from(index) else { return false };
+    let Some(rest) = index.checked_sub(b as i64) else { return false };
+    if a == 0 {
+        return rest == 0;
+    }
+    match (rest.checked_rem(a as i64), rest.checked_div(a as i64)) {
+        (Some(left), Some(n)) => left == 0 && n >= 0,
+        _ => false,
+    }
+}
+
+fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<Spot, FindError> {
+    let Some(parent) = dom.parent(id)? else { return Ok(ALONE) };
+    let index = dom.index(id)?;
+    if let Some(known) = facts.spots.get(&parent) {
+        return Ok(known.get(index).copied().unwrap_or(ALONE));
+    }
+    let children = dom.children(parent)?;
+    let mut spots: Vec<Spot> = Vec::new();
+    let mut types: Vec<usize> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    let mut known: HashMap<DomString, usize> = HashMap::new();
+    let mut count: usize = 0;
+    for &child in children.iter() {
+        meter.spend(1)?;
+        let Kind::Element(element) = &dom.node(child)?.kind else {
+            spots.push(ALONE);
+            types.push(usize::MAX);
+            continue;
+        };
+        meter.spend(units_steps(element.local.len()))?;
+        count = count.saturating_add(1);
+        let key = type_key(element);
+        let place = match known.get(&key) {
+            Some(&place) => place,
+            None => {
+                let place = counts.len();
+                known.insert(key, place);
+                counts.push(0);
+                place
+            }
+        };
+        let mut of_type: usize = 1;
+        if let Some(so_far) = counts.get_mut(place) {
+            *so_far = so_far.saturating_add(1);
+            of_type = *so_far;
+        }
+        spots.push(Spot { first: count, last: 0, first_of_type: of_type, last_of_type: 0 });
+        types.push(place);
+    }
+    for (spot, &place) in spots.iter_mut().zip(types.iter()) {
+        if let Some(&all) = counts.get(place) {
+            spot.last = count.saturating_sub(spot.first).saturating_add(1);
+            spot.last_of_type = all.saturating_sub(spot.first_of_type).saturating_add(1);
+        }
+    }
+    let found = spots.get(index).copied().unwrap_or(ALONE);
+    facts.spots.insert(parent, spots);
+    Ok(found)
+}
+
+/// A text that two elements have the same of if they have the same name in the same namespace. No name or address has a U+0000.
+fn type_key(element: &Element) -> DomString {
+    let mut out: DomString = Vec::new();
+    match &element.namespace {
+        Namespace::None => out.push(1),
+        Namespace::Html => out.push(2),
+        Namespace::Svg => out.push(3),
+        Namespace::MathMl => out.push(4),
+        Namespace::XLink => out.push(5),
+        Namespace::Xml => out.push(6),
+        Namespace::Xmlns => out.push(7),
+        Namespace::Other(url) => {
+            out.push(8);
+            out.extend_from_slice(url.as_slice());
+            out.push(0);
+        }
+    }
+    out.extend_from_slice(element.local.as_slice());
+    out
+}
+
+fn is_html(dom: &Dom, id: NodeId, local: &[u8]) -> Result<bool, FindError> {
+    Ok(dom.node(id)?.is_html_element(local))
+}
+
+fn is_below_document(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    match dom.parent(id)? {
+        Some(parent) => Ok(dom.node(parent)?.is_document()),
+        None => Ok(false),
+    }
+}
+
+fn pseudo_class(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, which: PseudoClass, id: NodeId) -> Result<bool, FindError> {
+    let dom = sight.dom;
+    match which {
+        PseudoClass::Root => is_below_document(dom, id),
+        PseudoClass::Scope => match sight.scope {
+            Scope::Root => is_below_document(dom, id),
+            Scope::Element(scope) => Ok(scope == id),
+            Scope::Virtual(_) => Ok(false),
+        },
+        PseudoClass::Empty => is_empty(meter, dom, id),
+        PseudoClass::FirstChild => Ok(spot(facts, meter, dom, id)?.first == 1),
+        PseudoClass::LastChild => Ok(spot(facts, meter, dom, id)?.last == 1),
+        PseudoClass::OnlyChild => {
+            let spot = spot(facts, meter, dom, id)?;
+            Ok(spot.first == 1 && spot.last == 1)
+        }
+        PseudoClass::FirstOfType => Ok(spot(facts, meter, dom, id)?.first_of_type == 1),
+        PseudoClass::LastOfType => Ok(spot(facts, meter, dom, id)?.last_of_type == 1),
+        PseudoClass::OnlyOfType => {
+            let spot = spot(facts, meter, dom, id)?;
+            Ok(spot.first_of_type == 1 && spot.last_of_type == 1)
+        }
+        PseudoClass::Hover => match sight.state {
+            Some(state) => Ok(is_on_path(&mut facts.hover, dom, state.hover(), id)),
+            None => Ok(false),
+        },
+        PseudoClass::Active => match sight.state {
+            Some(state) => Ok(is_on_path(&mut facts.active, dom, state.active(), id)),
+            None => Ok(false),
+        },
+        PseudoClass::FocusWithin => match sight.state {
+            Some(state) => Ok(is_on_path(&mut facts.focus, dom, state.focus(), id)),
+            None => Ok(false),
+        },
+        PseudoClass::Focus => match sight.state {
+            Some(state) => Ok(state.focus() == Some(id)),
+            None => Ok(false),
+        },
+        PseudoClass::FocusVisible => match sight.state {
+            Some(state) => Ok(state.focus() == Some(id) && state.is_focus_shown()),
+            None => Ok(false),
+        },
+        PseudoClass::Target => match sight.state {
+            Some(state) => Ok(state.target() == Some(id)),
+            None => Ok(false),
+        },
+        PseudoClass::Disabled => Ok(can_be_disabled(dom, id)? && is_off(facts, meter, dom, id)?),
+        PseudoClass::Enabled => Ok(can_be_disabled(dom, id)? && !is_off(facts, meter, dom, id)?),
+        PseudoClass::Checked => is_checked(meter, sight, id),
+        PseudoClass::Link | PseudoClass::AnyLink => {
+            let element = dom.element(id)?;
+            Ok((element.is_html(b"a") || element.is_html(b"area")) && attribute(element, meter, b"href")?.is_some())
+        }
+        PseudoClass::Visited => Ok(false),
+        PseudoClass::Heading => Ok(heading_rank(dom, id)?.is_some()),
+    }
+}
+
+/// Whether `id` is `end` or one of its ancestors, which `path` keeps.
+fn is_on_path(path: &mut Option<Vec<NodeId>>, dom: &Dom, end: Option<NodeId>, id: NodeId) -> bool {
+    if path.is_none() {
+        let mut found: Vec<NodeId> = Vec::new();
+        let mut at = end;
+        for _ in 0..MAX_DEPTH + 2 {
+            let Some(element) = at else { break };
+            found.push(element);
+            at = match dom.parent(element) {
+                Ok(parent) => parent,
+                Err(_) => None,
+            };
+        }
+        found.sort_unstable();
+        *path = Some(found);
+    }
+    match path {
+        Some(found) => found.as_slice().binary_search(&id).is_ok(),
+        None => false,
+    }
+}
+
+fn is_empty(meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    for &child in dom.children(id)?.iter() {
+        meter.spend(1)?;
+        match &dom.node(child)?.kind {
+            Kind::Element(_) => return Ok(false),
+            Kind::Text(text) | Kind::Cdata(text) => {
+                meter.spend(units_steps(text.len()))?;
+                for &unit in text.iter() {
+                    if !name::is_ascii_whitespace(unit) {
+                        return Ok(false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
+/// An element and those of its ancestors that a map does not know, from the element up, with what the map says of the one above them.
+fn unknown_path<V: Copy>(known: &HashMap<NodeId, V>, dom: &Dom, id: NodeId) -> Result<(Vec<NodeId>, Option<V>), FindError> {
+    let mut path: Vec<NodeId> = Vec::new();
+    let mut at = Some(id);
+    for _ in 0..MAX_DEPTH + 2 {
+        let Some(element) = at else { break };
+        if let Some(&value) = known.get(&element) {
+            return Ok((path, Some(value)));
+        }
+        path.push(element);
+        at = dom.parent_element(element)?;
+    }
+    Ok((path, None))
+}
+
+fn has_disabled(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    if let Some(&known) = facts.has_disabled.get(&id) {
+        return Ok(known);
+    }
+    let found = attribute(dom.element(id)?, meter, b"disabled")?.is_some();
+    facts.has_disabled.insert(id, found);
+    Ok(found)
+}
+
+fn first_legend(facts: &mut Facts, meter: &mut Meter, dom: &Dom, fieldset: NodeId) -> Result<Option<NodeId>, FindError> {
+    if let Some(&known) = facts.legends.get(&fieldset) {
+        return Ok(known);
+    }
+    let mut found: Option<NodeId> = None;
+    for &child in dom.children(fieldset)?.iter() {
+        meter.spend(1)?;
+        if is_html(dom, child, b"legend")? {
+            found = Some(child);
+            break;
+        }
+    }
+    facts.legends.insert(fieldset, found);
+    Ok(found)
+}
+
+/// Whether an element is in a disabled `fieldset`, and not in the first `legend` of that.
+fn is_barred(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    let (path, above) = unknown_path(&facts.is_barred, dom, id)?;
+    let mut is_barred = above.unwrap_or(false);
+    for &element in path.iter().rev() {
+        meter.spend(1)?;
+        if !is_barred {
+            if let Some(parent) = dom.parent_element(element)? {
+                is_barred = is_html(dom, parent, b"fieldset")?
+                    && has_disabled(facts, meter, dom, parent)?
+                    && first_legend(facts, meter, dom, parent)? != Some(element);
+            }
+        }
+        facts.is_barred.insert(element, is_barred);
+    }
+    Ok(is_barred)
+}
+
+/// The elements that `:enabled` and `:disabled` are about.
+fn can_be_disabled(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    let node = dom.node(id)?;
+    Ok(is_control(dom, id)? || node.is_html_element(b"optgroup") || node.is_html_element(b"option"))
+}
+
+fn is_control(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    let node = dom.node(id)?;
+    Ok(node.is_html_element(b"button")
+        || node.is_html_element(b"input")
+        || node.is_html_element(b"select")
+        || node.is_html_element(b"textarea")
+        || node.is_html_element(b"fieldset"))
+}
+
+/// Whether an element is "actually disabled" (HTML Standard, "Enabling and disabling form controls").
+fn is_off(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    if has_disabled(facts, meter, dom, id)? {
+        return Ok(true);
+    }
+    if is_control(dom, id)? {
+        return is_barred(facts, meter, dom, id);
+    }
+    // An option is off with its group, and both are with the select that they are in.
+    let mut may_have_group = is_html(dom, id, b"option")?;
+    let mut at = dom.parent_element(id)?;
+    for _ in 0..MAX_DEPTH + 2 {
+        let Some(above) = at else { break };
+        meter.spend(1)?;
+        let node = dom.node(above)?;
+        if node.is_html_element(b"select") {
+            return Ok(has_disabled(facts, meter, dom, above)? || is_barred(facts, meter, dom, above)?);
+        }
+        if node.is_html_element(b"optgroup") {
+            // The nearest group alone counts, and a group in a group is in no select.
+            if !may_have_group {
+                return Ok(false);
+            }
+            if has_disabled(facts, meter, dom, above)? {
+                return Ok(true);
+            }
+            may_have_group = false;
+        }
+        if node.is_html_element(b"option") || node.is_html_element(b"hr") || node.is_html_element(b"datalist") {
+            return Ok(false);
+        }
+        at = dom.parent_element(above)?;
+    }
+    Ok(false)
+}
+
+fn is_checked(meter: &mut Meter, sight: Sight<'_>, id: NodeId) -> Result<bool, FindError> {
+    let element = sight.dom.element(id)?;
+    let local: &[u8] = if element.is_html(b"input") {
+        let is_box = match attribute(element, meter, b"type")? {
+            Some(kind) => is_word(kind, b"checkbox") || is_word(kind, b"radio"),
+            None => false,
+        };
+        if !is_box {
+            return Ok(false);
+        }
+        b"checked"
+    } else if element.is_html(b"option") {
+        b"selected"
+    } else {
+        return Ok(false);
+    };
+    if let Some(state) = sight.state {
+        if let Some(said) = state.checked(id) {
+            return Ok(said);
+        }
+    }
+    Ok(attribute(element, meter, local)?.is_some())
+}
+
+/// Whether a text is this one of small letters, in any case.
+fn is_word(text: &[u16], word: &[u8]) -> bool {
+    if text.len() != word.len() {
+        return false;
+    }
+    for (&unit, &byte) in text.iter().zip(word.iter()) {
+        if name::lower_unit(unit) != byte as u16 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The number in the name of an `h1` to `h6`.
+fn heading_rank(dom: &Dom, id: NodeId) -> Result<Option<usize>, FindError> {
+    let names: [(&[u8], usize); 6] = [(b"h1", 1), (b"h2", 2), (b"h3", 3), (b"h4", 4), (b"h5", 5), (b"h6", 6)];
+    for (local, rank) in names {
+        if is_html(dom, id, local)? {
+            return Ok(Some(rank));
+        }
+    }
+    Ok(None)
+}
+
+/// The sum of the `headingoffset`s of an element and its ancestors, up to the first with `headingreset` (HTML Standard, "get an element's
+/// computed heading offset").
+fn heading_offset(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<usize, FindError> {
+    let (path, above) = unknown_path(&facts.offsets, dom, id)?;
+    let mut offset = above.unwrap_or(0);
+    for &at in path.iter().rev() {
+        let element = dom.element(at)?;
+        meter.spend(1)?;
+        if element.namespace.is_html() {
+            if attribute(element, meter, b"headingreset")?.is_some() {
+                offset = 0;
+            }
+            if let Some(value) = attribute(element, meter, b"headingoffset")? {
+                meter.spend(units_steps(value.len()))?;
+                offset = offset.saturating_add(non_negative(value).unwrap_or(0));
+            }
+        }
+        facts.offsets.insert(at, offset);
+    }
+    Ok(offset)
+}
+
+/// HTML's rules for parsing non-negative integers. One that is too large is the largest.
+fn non_negative(text: &[u16]) -> Option<usize> {
+    let mut value: Option<usize> = None;
+    let mut is_minus = false;
+    let mut has_begun = false;
+    for &unit in text {
+        if unit >= 0x30 && unit <= 0x39 {
+            let digit = (unit - 0x30) as usize;
+            value = Some(value.unwrap_or(0).saturating_mul(10).saturating_add(digit));
+            has_begun = true;
+        } else if has_begun {
+            break;
+        } else if unit == 0x2D || unit == 0x2B {
+            is_minus = unit == 0x2D;
+            has_begun = true;
+        } else if !name::is_ascii_whitespace(unit) {
+            return None;
+        }
+    }
+    if is_minus && value != Some(0) { None } else { value }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Ltr,
+    Rtl,
+    Auto,
+}
+
+/// What the `dir` of an HTML element says.
+fn direction(meter: &mut Meter, element: &Element) -> Result<Option<Direction>, FindError> {
+    if !element.namespace.is_html() {
+        return Ok(None);
+    }
+    let Some(value) = attribute(element, meter, b"dir")? else { return Ok(None) };
+    Ok(if is_word(value, b"ltr") {
+        Some(Direction::Ltr)
+    } else if is_word(value, b"rtl") {
+        Some(Direction::Rtl)
+    } else if is_word(value, b"auto") {
+        Some(Direction::Auto)
+    } else {
+        None
+    })
+}
+
+/// Whether the directionality of an element is right to left (HTML Standard, "The dir attribute").
+fn is_right_to_left(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, id: NodeId) -> Result<bool, FindError> {
+    let dom = sight.dom;
+    let (path, above) = unknown_path(&facts.is_rtl, dom, id)?;
+    let mut is_rtl = above.unwrap_or(false);
+    for &at in path.iter().rev() {
+        meter.spend(1)?;
+        let element = dom.element(at)?;
+        match direction(meter, element)? {
+            Some(Direction::Ltr) => is_rtl = false,
+            Some(Direction::Rtl) => is_rtl = true,
+            Some(Direction::Auto) => is_rtl = is_auto_rtl(meter, sight, at)?,
+            None => {
+                if element.is_html(b"bdi") {
+                    is_rtl = is_auto_rtl(meter, sight, at)?;
+                } else if element.is_html(b"input") {
+                    if let Some(kind) = attribute(element, meter, b"type")? {
+                        if is_word(kind, b"tel") {
+                            is_rtl = false;
+                        }
+                    }
+                }
+            }
+        }
+        facts.is_rtl.insert(at, is_rtl);
+    }
+    Ok(is_rtl)
+}
+
+/// Whether the first strong character of what an element says is right to left: of a control its value, of any other its text, but not what is
+/// in a `bdi`, a `script`, a `style`, a `textarea` or an element with a `dir` of its own.
+fn is_auto_rtl(meter: &mut Meter, sight: Sight<'_>, id: NodeId) -> Result<bool, FindError> {
+    let dom = sight.dom;
+    let element = dom.element(id)?;
+    let is_textarea = element.is_html(b"textarea");
+    if is_textarea || (element.is_html(b"input") && has_text_value(meter, element)?) {
+        if let Some(state) = sight.state {
+            if let Some(said) = state.value_rtl(id) {
+                return Ok(said);
+            }
+        }
+        if !is_textarea {
+            return match attribute(element, meter, b"value")? {
+                Some(value) => Ok(first_strong(meter, value)? == Some(true)),
+                None => Ok(false),
+            };
+        }
+    }
+    let mut open: Vec<NodeId> = Vec::new();
+    for &child in dom.children(id)?.iter().rev() {
+        open.push(child);
+    }
+    for _ in 0..dom.live().saturating_add(1) {
+        let Some(at) = open.pop() else { break };
+        meter.spend(1)?;
+        match &dom.node(at)?.kind {
+            Kind::Text(text) => {
+                if let Some(is_rtl) = first_strong(meter, text.as_slice())? {
+                    return Ok(is_rtl);
+                }
+            }
+            Kind::Element(inner) => {
+                let is_left_out = is_textarea
+                    || inner.is_html(b"bdi")
+                    || inner.is_html(b"script")
+                    || inner.is_html(b"style")
+                    || inner.is_html(b"textarea")
+                    || direction(meter, inner)?.is_some();
+                if !is_left_out {
+                    for &child in dom.children(at)?.iter().rev() {
+                        open.push(child);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an `input` is of a type whose value has a direction. One without a type, or with an unknown one, is a text field.
+fn has_text_value(meter: &mut Meter, element: &Element) -> Result<bool, FindError> {
+    let Some(kind) = attribute(element, meter, b"type")? else { return Ok(true) };
+    let others: [&[u8]; 12] = [
+        b"date", b"month", b"week", b"time", b"datetime-local", b"number", b"range", b"color", b"checkbox", b"radio", b"file", b"image",
+    ];
+    for other in others {
+        if is_word(kind, other) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the first character of a text that has a strong direction is right to left. None if it has none.
+fn first_strong(meter: &mut Meter, text: &[u16]) -> Result<Option<bool>, FindError> {
+    let mut high: Option<u16> = None;
+    for &unit in text {
+        meter.spend(1)?;
+        let before = high;
+        high = None;
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            // Half of a pair alone counts as left to right, as Unicode's data has it.
+            if before.is_some() {
+                return Ok(Some(false));
+            }
+            high = Some(unit);
+            continue;
+        }
+        let code = match before {
+            Some(first) if unit >= 0xDC00 && unit <= 0xDFFF && first >= 0xD800 => {
+                ((first - 0xD800) as u32).wrapping_mul(0x400).wrapping_add((unit - 0xDC00) as u32).wrapping_add(0x1_0000)
+            }
+            Some(_) => return Ok(Some(false)),
+            None => unit as u32,
+        };
+        let Some(c) = char::from_u32(code) else { return Ok(Some(false)) };
+        match bidi_class(c) {
+            BidiClass::LeftToRight => return Ok(Some(false)),
+            BidiClass::RightToLeft | BidiClass::ArabicLetter => return Ok(Some(true)),
+            _ => {}
+        }
+    }
+    Ok(if high.is_some() { Some(false) } else { None })
+}
+
+fn unlimited() -> Meter {
+    Meter { spent: 0, limit: u64::MAX }
+}
+
+fn tree_error(error: FindError) -> Exception {
+    match error {
+        FindError::Tree(exception) => exception,
+        // Not without a limit.
+        FindError::TooMuchWork => Exception::ResourceLimit,
+    }
+}
+
+/// Whether an element is one that `:disabled` matches. It looks at the element's ancestors each time: to ask it of many elements, use a `Finder`.
+pub fn is_disabled(dom: &Dom, element: NodeId) -> Result<bool, Exception> {
+    dom.element(element)?;
+    let sight = Sight { dom, state: None, scope: Scope::Root };
+    match pseudo_class(&mut Facts::new(), &mut unlimited(), sight, PseudoClass::Disabled, element) {
+        Ok(found) => Ok(found),
+        Err(error) => Err(tree_error(error)),
+    }
+}
+
+/// Whether an element is one that `:dir(rtl)` matches. It looks at the element's ancestors each time, and at the text of one whose direction is
+/// `auto`: to ask it of many elements, use a `Finder`.
+pub fn is_rtl(dom: &Dom, state: &State, element: NodeId) -> Result<bool, Exception> {
+    dom.element(element)?;
+    let sight = Sight { dom, state: Some(state), scope: Scope::Root };
+    match is_right_to_left(&mut Facts::new(), &mut unlimited(), sight, element) {
+        Ok(found) => Ok(found),
+        Err(error) => Err(tree_error(error)),
+    }
+}

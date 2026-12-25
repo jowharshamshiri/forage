@@ -1,0 +1,608 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Finds what selectors match.
+//!
+//! A question about one element is answered from the part of the tree that the selector can see from there: a list of elements in tree order
+//! (`Region`). The lists within the selector are worked out before what they are in, each for all elements of the region, and a selector from
+//! its first compound to its last, or for `:has()` from the last to the first. So nothing is tried twice, and nothing calls itself.
+//!
+//! Once the questions about a selector have looked at as many elements as the tree has, it is worked out for the whole tree, and kept.
+
+use crate::facts::{self, Facts, Meter, Scope, Sight};
+use crate::region::{Column, NONE, Region, left_of, right_of};
+use crate::selector::{ComplexData, CompoundData, ListKind, NthKind, Part, PseudoClass, Role, Selectors, Simple};
+use crate::{FindError, State};
+use nest::node::{Dom, Kind, MAX_DEPTH, NodeId};
+use std::collections::HashMap;
+use std::vec::Vec;
+
+/// How many steps a `Finder` takes at most, all its calls together, unless `with_max_steps` says another number: some seconds of work.
+pub const MAX_STEPS: u64 = 268_435_456;
+
+/// What a selector was found to match in a whole tree.
+#[derive(Drop)]
+struct Notes {
+    /// The trees, and where each of their elements is: the tree, and the entry there.
+    regions: Vec<Region>,
+    places: HashMap<NodeId, (usize, usize)>,
+    /// By tree: what any selector matched of those that are worked out for it.
+    any: Vec<Column>,
+    /// By tree and selector: what it matched, or that it is in `any`.
+    each: HashMap<(usize, usize), Option<Column>>,
+    /// By selector: how many elements its questions have looked at.
+    spent: HashMap<usize, usize>,
+}
+
+impl Notes {
+    fn new() -> Notes {
+        Notes { regions: Vec::new(), places: HashMap::new(), any: Vec::new(), each: HashMap::new(), spent: HashMap::new() }
+    }
+}
+
+/// Finds the elements of a tree that a list of selectors matches. It keeps what it finds out, so ask one `Finder` as long as the tree stays as
+/// it is.
+#[derive(Drop)]
+pub struct Finder<'a> {
+    selectors: &'a Selectors,
+    dom: &'a Dom,
+    state: Option<&'a State>,
+    scope: Option<NodeId>,
+    meter: Meter,
+    facts: Facts,
+    notes: Notes,
+    /// What `:scope` was when the notes were taken.
+    noted_scope: Scope,
+}
+
+impl<'a> Finder<'a> {
+    pub fn new(selectors: &'a Selectors, dom: &'a Dom) -> Finder<'a> {
+        Finder {
+            selectors,
+            dom,
+            state: None,
+            scope: None,
+            meter: Meter { spent: 0, limit: MAX_STEPS },
+            facts: Facts::new(),
+            notes: Notes::new(),
+            noted_scope: Scope::Root,
+        }
+    }
+
+    /// Tells what only the program knows of the elements.
+    pub fn with_state(mut self, state: &'a State) -> Finder<'a> {
+        self.state = Some(state);
+        self.facts = Facts::new();
+        self.notes = Notes::new();
+        self
+    }
+
+    /// Makes `:scope` this node in every call. A document stands for its root element. A fragment is no element: `:scope > a` finds what is
+    /// right within it, and `:scope` alone nothing.
+    pub fn with_scope(mut self, scope: NodeId) -> Finder<'a> {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// How many steps all calls together may take, in place of `MAX_STEPS`.
+    pub fn with_max_steps(mut self, steps: u64) -> Finder<'a> {
+        self.meter.limit = steps;
+        self
+    }
+
+    /// How many steps all calls so far took.
+    pub fn steps(&self) -> u64 {
+        self.meter.spent
+    }
+
+    /// Whether one of the selectors matches the element. Without `with_scope`, `:scope` is the element itself. A selector that ends in a
+    /// pseudo-element matches no element.
+    pub fn matches(&mut self, element: NodeId) -> Result<bool, FindError> {
+        let scope = self.scope_or(Scope::Element(element))?;
+        self.is_any(element, scope)
+    }
+
+    /// Whether the selector with this number matches the element. Without `with_scope`, `:scope` is the root element. For a selector that ends in
+    /// a pseudo-element, it tells whether that is one of the element's. There is no match for a number that is too large.
+    pub fn matches_one(&mut self, selector: usize, element: NodeId) -> Result<bool, FindError> {
+        let scope = self.scope_or(Scope::Root)?;
+        self.meter.spend(1)?;
+        self.dom.element(element)?;
+        if selector >= self.selectors.len() {
+            return Ok(false);
+        }
+        self.note_scope(scope);
+        self.ask(selector, element, scope, true)
+    }
+
+    /// Whether a simple selector alone matches the element. It may be from any list of selectors. Without `with_scope`, `:scope` is the root
+    /// element. A pseudo-element is there for each element. For one with selectors as its argument, the whole tree is looked at each time.
+    pub fn matches_part(&mut self, part: Part<'_>, element: NodeId) -> Result<bool, FindError> {
+        let scope = self.scope_or(Scope::Root)?;
+        self.meter.spend(1)?;
+        self.dom.element(element)?;
+        let Some(simple) = part.selectors.simples.get(part.index) else { return Ok(false) };
+        let sight = self.sight(scope);
+        let list = match simple {
+            Simple::List { list, .. } | Simple::Nth { list: Some(list), .. } => *list,
+            _ => return facts::matches(&mut self.facts, &mut self.meter, sight, simple, element),
+        };
+        let mut region = Region::new();
+        let at = self.whole(&mut region, element, scope)?;
+        let Some(top) = part.selectors.top_of(list) else { return Ok(false) };
+        let Some(complex) = part.selectors.complexes.get(top) else { return Ok(false) };
+        let verdicts = self.verdicts(part.selectors, complex.lists.as_slice(), &region, scope)?;
+        let place = match part.selectors.lists.get(list) {
+            Some(data) => data.place,
+            None => NONE,
+        };
+        match verdicts.get(place) {
+            Some(column) => Ok(column.has(at)),
+            None => Ok(false),
+        }
+    }
+
+    /// The first element below `root`, in tree order, that one of the selectors matches. Without `with_scope`, `:scope` is `root`. The selector's
+    /// other parts may be outside of `root`.
+    pub fn first(&mut self, root: NodeId) -> Result<Option<NodeId>, FindError> {
+        let scope = self.scope_or(self.scope_of(root)?)?;
+        let below = self.dom.descendant_elements(root)?;
+        self.meter.spend(below.len())?;
+        for id in below {
+            if self.is_any(id, scope)? {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// All elements below `root` that one of the selectors matches, in tree order. Without `with_scope`, `:scope` is `root`. The selector's other
+    /// parts may be outside of `root`.
+    pub fn all(&mut self, root: NodeId) -> Result<Vec<NodeId>, FindError> {
+        let scope = self.scope_or(self.scope_of(root)?)?;
+        let mut found: Vec<NodeId> = Vec::new();
+        let below = self.dom.descendant_elements(root)?;
+        self.meter.spend(below.len())?;
+        for id in below {
+            if self.is_any(id, scope)? {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The nearest of the element and its ancestors that one of the selectors matches. Without `with_scope`, `:scope` is the element.
+    pub fn closest(&mut self, element: NodeId) -> Result<Option<NodeId>, FindError> {
+        let scope = self.scope_or(Scope::Element(element))?;
+        let mut at = Some(element);
+        for _ in 0..MAX_DEPTH + 2 {
+            let Some(id) = at else { break };
+            if self.is_any(id, scope)? {
+                return Ok(Some(id));
+            }
+            at = self.dom.parent_element(id)?;
+        }
+        Ok(None)
+    }
+
+    fn scope_of(&self, node: NodeId) -> Result<Scope, FindError> {
+        Ok(match &self.dom.node(node)?.kind {
+            Kind::Document(_) => Scope::Root,
+            Kind::Element(_) => Scope::Element(node),
+            _ => Scope::Virtual(node),
+        })
+    }
+
+    /// What `with_scope` said, or else `other`.
+    fn scope_or(&self, other: Scope) -> Result<Scope, FindError> {
+        match self.scope {
+            Some(node) => self.scope_of(node),
+            None => Ok(other),
+        }
+    }
+
+    fn sight(&self, scope: Scope) -> Sight<'a> {
+        Sight { dom: self.dom, state: self.state, scope }
+    }
+
+    /// Forgets the notes if they were taken with another `:scope`, and that makes a difference.
+    fn note_scope(&mut self, scope: Scope) {
+        if self.selectors.has_scope && self.noted_scope != scope {
+            self.notes = Notes::new();
+        }
+        self.noted_scope = scope;
+    }
+
+    fn is_any(&mut self, element: NodeId, scope: Scope) -> Result<bool, FindError> {
+        self.meter.spend(1)?;
+        self.dom.element(element)?;
+        self.note_scope(scope);
+        let place = self.notes.places.get(&element).copied();
+        if let Some((tree, at)) = place {
+            if let Some(any) = self.notes.any.get(tree) {
+                if any.has(at) {
+                    return Ok(true);
+                }
+            }
+        }
+        for selector in 0..self.selectors.len() {
+            self.meter.spend(1)?;
+            let has_pseudo_element = match self.selectors.complexes.get(selector) {
+                Some(complex) => complex.pseudo_element.is_some(),
+                None => true,
+            };
+            if !has_pseudo_element && self.ask(selector, element, scope, false)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a selector of the first list matches. `is_own` says that its answer is to be told from those of the others.
+    fn ask(&mut self, selector: usize, element: NodeId, scope: Scope, is_own: bool) -> Result<bool, FindError> {
+        let selectors = self.selectors;
+        let Some(complex) = selectors.complexes.get(selector) else { return Ok(false) };
+        let Some(last) = complex.end.checked_sub(1) else { return Ok(false) };
+        let place = self.notes.places.get(&element).copied();
+        if let Some((tree, at)) = place {
+            match self.notes.each.get(&(tree, selector)) {
+                Some(Some(column)) => return Ok(column.has(at)),
+                Some(None) => {
+                    if !is_own {
+                        return Ok(match self.notes.any.get(tree) {
+                            Some(any) => any.has(at),
+                            None => false,
+                        });
+                    }
+                }
+                None => {}
+            }
+        }
+        // The last compound refuses most elements, and is all that many selectors have.
+        let Some(compound) = selectors.compounds.get(last) else { return Ok(false) };
+        let sight = self.sight(scope);
+        let mut has_lists = false;
+        if !self.is_in_default(compound, element)? {
+            return Ok(false);
+        }
+        for simple in selectors.compound_simples(last) {
+            match simple {
+                Simple::List { .. } | Simple::Nth { list: Some(_), .. } => has_lists = true,
+                _ => {
+                    if !facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        if !has_lists && last == complex.start {
+            return Ok(true);
+        }
+        let spent = self.notes.spent.get(&selector).copied().unwrap_or(0);
+        if !complex.needs.all && spent <= self.dom.live() {
+            let mut region = Region::new();
+            let at = self.near(&mut region, element, complex, scope)?;
+            self.notes.spent.insert(selector, spent.saturating_add(region.len()));
+            let found = self.selector_column(selectors, complex, &region, scope)?;
+            return Ok(found.has(at));
+        }
+        let (tree, at) = match place {
+            Some(place) => place,
+            None => self.note_tree(element, scope)?,
+        };
+        let found = {
+            let Some(region) = self.notes.regions.get(tree) else { return Ok(false) };
+            column_of(&mut self.facts, &mut self.meter, sight, selectors, complex, region)?
+        };
+        let is_match = found.has(at);
+        if is_own {
+            self.notes.each.insert((tree, selector), Some(found));
+        } else {
+            if let Some(any) = self.notes.any.get_mut(tree) {
+                any.join(&found);
+            }
+            self.notes.each.insert((tree, selector), None);
+        }
+        Ok(is_match)
+    }
+
+    fn is_in_default(&self, compound: &CompoundData, element: NodeId) -> Result<bool, FindError> {
+        match &compound.default {
+            Some(namespace) => Ok(self.dom.element(element)?.namespace == *namespace),
+            None => Ok(true),
+        }
+    }
+
+    /// Notes the whole tree of an element, and gives its number and the element's entry.
+    fn note_tree(&mut self, element: NodeId, scope: Scope) -> Result<(usize, usize), FindError> {
+        let mut region = Region::new();
+        let at = self.whole(&mut region, element, scope)?;
+        let tree = self.notes.regions.len();
+        let mut entry: usize = 0;
+        for found in region.entries.iter() {
+            if !found.is_virtual {
+                self.notes.places.insert(found.id, (tree, entry));
+            }
+            entry = entry.saturating_add(1);
+        }
+        self.notes.any.push(Column::new(region.len()));
+        self.notes.regions.push(region);
+        Ok((tree, at))
+    }
+
+    /// Fills a region with the whole tree of an element, and gives the element's entry.
+    fn whole(&mut self, region: &mut Region, element: NodeId, scope: Scope) -> Result<usize, FindError> {
+        let root = self.dom.root(element)?;
+        let above = if scope == Scope::Virtual(root) {
+            region.add_virtual(root)
+        } else if self.dom.node(root)?.is_element() {
+            region.add(root, NONE)
+        } else {
+            NONE
+        };
+        region.add_below(self.dom, &mut self.meter, root, above, usize::MAX)?;
+        let mut at: usize = 0;
+        for entry in region.entries.iter() {
+            if entry.id == element {
+                break;
+            }
+            at = at.saturating_add(1);
+        }
+        Ok(at)
+    }
+
+    /// Fills a region with what a selector can see from an element, and gives the element's entry.
+    fn near(&mut self, region: &mut Region, element: NodeId, complex: &ComplexData, scope: Scope) -> Result<usize, FindError> {
+        let needs = complex.needs;
+        // The element and its ancestors, and the node above them all.
+        let mut path: Vec<NodeId> = Vec::new();
+        let mut top: Option<NodeId> = Some(element);
+        for _ in 0..MAX_DEPTH + 2 {
+            let Some(id) = top else { break };
+            if !self.dom.node(id)?.is_element() {
+                break;
+            }
+            self.meter.spend(1)?;
+            path.push(id);
+            top = self.dom.parent(id)?;
+        }
+        let mut parent = match top {
+            Some(root) if scope == Scope::Virtual(root) => region.add_virtual(root),
+            _ => NONE,
+        };
+        // Down to the element, with the siblings before each.
+        let mut parents: Vec<usize> = Vec::new();
+        for &id in path.iter().rev() {
+            if needs.siblings {
+                for sibling in self.siblings(id)? {
+                    if sibling == id {
+                        break;
+                    }
+                    region.add(sibling, parent);
+                }
+            }
+            parents.push(parent);
+            parent = region.add(id, parent);
+        }
+        let at = parent;
+        region.add_below(self.dom, &mut self.meter, element, at, needs.below)?;
+        // Up again, with the siblings behind each.
+        if needs.siblings {
+            for (&id, &parent) in path.iter().zip(parents.iter().rev()) {
+                let mut is_behind = false;
+                for sibling in self.siblings(id)? {
+                    if is_behind {
+                        let entry = region.add(sibling, parent);
+                        if id == element && needs.later {
+                            region.add_below(self.dom, &mut self.meter, sibling, entry, needs.below)?;
+                        }
+                    }
+                    is_behind = is_behind || sibling == id;
+                }
+            }
+        }
+        Ok(at)
+    }
+
+    /// An element among its siblings.
+    fn siblings(&mut self, element: NodeId) -> Result<Vec<NodeId>, FindError> {
+        let found = match self.dom.parent(element)? {
+            Some(parent) => self.dom.element_children(parent)?,
+            None => {
+                let mut alone: Vec<NodeId> = Vec::new();
+                alone.push(element);
+                alone
+            }
+        };
+        self.meter.spend(found.len())?;
+        Ok(found)
+    }
+
+    fn verdicts(&mut self, selectors: &Selectors, lists: &[usize], region: &Region, scope: Scope) -> Result<Vec<Column>, FindError> {
+        let sight = self.sight(scope);
+        verdicts_of(&mut self.facts, &mut self.meter, sight, selectors, lists, region)
+    }
+
+    fn selector_column(&mut self, selectors: &Selectors, complex: &ComplexData, region: &Region, scope: Scope) -> Result<Column, FindError> {
+        let sight = self.sight(scope);
+        column_of(&mut self.facts, &mut self.meter, sight, selectors, complex, region)
+    }
+}
+
+/// What a selector of the first list matches in a region.
+fn column_of(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, complex: &ComplexData, region: &Region) -> Result<Column, FindError> {
+    let verdicts = verdicts_of(facts, meter, sight, selectors, complex.lists.as_slice(), region)?;
+    forward(facts, meter, sight, selectors, complex, region, verdicts.as_slice())
+}
+
+/// For each of these lists, the inner ones first, the elements that the pseudo-class with that argument matches.
+fn verdicts_of(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, lists: &[usize], region: &Region) -> Result<Vec<Column>, FindError> {
+    let mut verdicts: Vec<Column> = Vec::new();
+    for &index in lists {
+        let mut any = Column::new(region.len());
+        let Some(&list) = selectors.lists.get(index) else { break };
+        for place in list.start..list.end {
+            let Some(complex) = selectors.complexes.get(place) else { break };
+            if complex.start == complex.end {
+                continue;
+            }
+            let found = if list.role == Role::Of(ListKind::Has) {
+                backward(facts, meter, sight, selectors, complex, region, verdicts.as_slice())?
+            } else {
+                forward(facts, meter, sight, selectors, complex, region, verdicts.as_slice())?
+            };
+            any.join(&found);
+        }
+        verdicts.push(match list.role {
+            Role::Whole | Role::Of(ListKind::Is | ListKind::Where | ListKind::Has) => any,
+            Role::Of(ListKind::Not) => {
+                let mut others = Column::new(region.len());
+                for at in 0..region.len() {
+                    if !any.has(at) {
+                        others.set(at);
+                    }
+                }
+                others
+            }
+            Role::Nth { kind, a, b } => counted(region, &any, kind, a, b),
+        });
+    }
+    Ok(verdicts)
+}
+
+/// The elements of `column` that are the right ones by their number among the siblings that are in it too.
+fn counted(region: &Region, column: &Column, kind: NthKind, a: i32, b: i32) -> Column {
+    let mut out = Column::new(region.len());
+    let mut counts: Vec<usize> = Vec::new();
+    for _ in 0..region.len() {
+        counts.push(0);
+    }
+    if kind == NthKind::LastChild {
+        for at in (0..region.len()).rev() {
+            let Some(&entry) = region.entries.get(at) else { continue };
+            // What the siblings behind it put here, and itself.
+            let mut count = counts.get(at).copied().unwrap_or(0);
+            if column.has(at) {
+                count = count.saturating_add(1);
+                if facts::is_nth(a, b, count) {
+                    out.set(at);
+                }
+            }
+            if let Some(place) = counts.get_mut(entry.previous) {
+                *place = count;
+            }
+        }
+        return out;
+    }
+    for at in 0..region.len() {
+        let Some(&entry) = region.entries.get(at) else { break };
+        let mut count = counts.get(entry.previous).copied().unwrap_or(0);
+        if column.has(at) {
+            count = count.saturating_add(1);
+            if facts::is_nth(a, b, count) {
+                out.set(at);
+            }
+        }
+        if let Some(place) = counts.get_mut(at) {
+            *place = count;
+        }
+    }
+    out
+}
+
+/// The elements that a selector matches, from its first compound to its last.
+fn forward(
+    facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, complex: &ComplexData, region: &Region, verdicts: &[Column],
+) -> Result<Column, FindError> {
+    let mut found = Column::new(region.len());
+    for index in complex.start..complex.end {
+        let Some(compound) = selectors.compounds.get(index) else { break };
+        let allowed = if index == complex.start { None } else { Some(right_of(region, &found, compound.combinator)) };
+        found = compound_column(facts, meter, sight, selectors, index, region, verdicts, allowed.as_ref())?;
+    }
+    Ok(found)
+}
+
+/// The elements that `:has()` with this one selector matches, from the selector's last compound to its first.
+fn backward(
+    facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, complex: &ComplexData, region: &Region, verdicts: &[Column],
+) -> Result<Column, FindError> {
+    let mut allowed: Option<Column> = None;
+    for index in (complex.start..complex.end).rev() {
+        let Some(compound) = selectors.compounds.get(index) else { continue };
+        let found = compound_column(facts, meter, sight, selectors, index, region, verdicts, allowed.as_ref())?;
+        allowed = Some(left_of(region, &found, compound.combinator));
+    }
+    match allowed {
+        Some(column) => Ok(column),
+        None => Ok(Column::new(region.len())),
+    }
+}
+
+/// The elements of `allowed`, or of all, that a compound matches.
+fn compound_column(
+    facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, compound: usize, region: &Region, verdicts: &[Column],
+    allowed: Option<&Column>,
+) -> Result<Column, FindError> {
+    let mut out = Column::new(region.len());
+    let simples = selectors.compound_simples(compound);
+    let default = match selectors.compounds.get(compound) {
+        Some(data) => data.default.as_ref(),
+        None => None,
+    };
+    let mut at: usize = 0;
+    for entry in region.entries.iter() {
+        meter.spend(1)?;
+        let is_allowed = match allowed {
+            Some(column) => column.has(at),
+            None => true,
+        };
+        if is_allowed {
+            let mut is_match = true;
+            if entry.is_virtual {
+                is_match = is_scope(selectors, simples, verdicts, at);
+            } else {
+                if let Some(namespace) = default {
+                    is_match = sight.dom.element(entry.id)?.namespace == *namespace;
+                }
+                for simple in simples {
+                    if !is_match {
+                        break;
+                    }
+                    is_match = match simple {
+                        Simple::List { list, .. } | Simple::Nth { list: Some(list), .. } => has_verdict(selectors, *list, verdicts, at),
+                        _ => facts::matches(facts, meter, sight, simple, entry.id)?,
+                    };
+                }
+            }
+            if is_match {
+                out.set(at);
+            }
+        }
+        at = at.saturating_add(1);
+    }
+    Ok(out)
+}
+
+fn has_verdict(selectors: &Selectors, list: usize, verdicts: &[Column], at: usize) -> bool {
+    let Some(data) = selectors.lists.get(list) else { return false };
+    match verdicts.get(data.place) {
+        Some(column) => column.has(at),
+        None => false,
+    }
+}
+
+/// Whether a compound matches the fragment that is the `:scope`. It has no features (Selectors Level 4, "Featureless Elements"): only `:scope`
+/// matches it, an `:is()` or `:where()` with that, and `:has()` beside one of these.
+fn is_scope(selectors: &Selectors, simples: &[Simple], verdicts: &[Column], at: usize) -> bool {
+    let mut is_named = false;
+    for simple in simples {
+        match simple {
+            Simple::PseudoClass(PseudoClass::Scope) => is_named = true,
+            Simple::List { kind: ListKind::Is | ListKind::Where, list } if has_verdict(selectors, *list, verdicts, at) => is_named = true,
+            Simple::List { kind: ListKind::Has, list } if has_verdict(selectors, *list, verdicts, at) => {}
+            _ => return false,
+        }
+    }
+    is_named
+}

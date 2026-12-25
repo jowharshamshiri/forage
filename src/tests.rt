@@ -1,0 +1,1345 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The tests. Trees are written as markup, which `tree` reads: well-formed, `<svg:g>` and `<x:g>` for other namespaces than HTML's.
+//! `Naive` matches as the standard words it, trying everything, and is compared with `Finder` on random trees and selectors.
+
+use crate::*;
+use nest::name::{DomString, Namespace, ascii};
+use nest::node::{Attribute, Dom, Exception, Mode, NodeId};
+use std::vec::Vec;
+
+// ---- Trees
+
+#[derive(Drop)]
+struct Tree {
+    dom: Dom,
+    document: NodeId,
+}
+
+fn space_of(prefix: &str) -> Namespace {
+    if prefix == "" {
+        Namespace::Html
+    } else if prefix == "svg" {
+        Namespace::Svg
+    } else if prefix == "none" {
+        Namespace::None
+    } else {
+        let mut url = ascii(b"urn:");
+        for unit in crate::text::units(prefix) {
+            url.push(unit);
+        }
+        Namespace::Other(url)
+    }
+}
+
+fn split_name(name: &str) -> (&str, &str) {
+    match name.split_once(':') {
+        Some((prefix, local)) => (prefix, local),
+        None => ("", name),
+    }
+}
+
+/// Puts what `markup` has into `parent`.
+#[partial]
+fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
+    let mut open: Vec<NodeId> = Vec::new();
+    open.push(parent);
+    let mut rest = markup;
+    while !rest.is_empty() {
+        let here = *open.last().unwrap();
+        if !rest.starts_with("<") {
+            let end = rest.find('<').unwrap_or(rest.len());
+            let node = dom.create_text(document, crate::text::units(rest.get(..end).unwrap())).ok().unwrap();
+            dom.insert(node, here, None, false).ok().unwrap();
+            rest = rest.get(end..).unwrap();
+            continue;
+        }
+        let end = rest.find('>').unwrap();
+        let mut tag = rest.get(1..end).unwrap();
+        rest = rest.get(end + 1..).unwrap();
+        if tag.starts_with("/") {
+            open.pop();
+            continue;
+        }
+        if tag.starts_with("!") {
+            let node = dom.create_comment(document, ascii(b"c")).ok().unwrap();
+            dom.insert(node, here, None, false).ok().unwrap();
+            continue;
+        }
+        let is_alone = tag.ends_with("/");
+        if is_alone {
+            tag = tag.get(..tag.len() - 1).unwrap();
+        }
+        let name_end = tag.find(' ').unwrap_or(tag.len());
+        let (prefix, local) = split_name(tag.get(..name_end).unwrap());
+        let element = dom.create_element(document, space_of(prefix), None, crate::text::units(local)).ok().unwrap();
+        let mut attributes = tag.get(name_end..).unwrap().trim();
+        while !attributes.is_empty() {
+            let name_end = attributes.find(|c: char| c == '=' || c == ' ').unwrap_or(attributes.len());
+            let (prefix, local) = split_name(attributes.get(..name_end).unwrap());
+            attributes = attributes.get(name_end..).unwrap();
+            let mut value = "";
+            if attributes.starts_with("='") {
+                attributes = attributes.get(2..).unwrap();
+                let end = attributes.find('\'').unwrap();
+                value = attributes.get(..end).unwrap();
+                attributes = attributes.get(end + 1..).unwrap();
+            } else if attributes.starts_with("=") {
+                attributes = attributes.get(1..).unwrap();
+                let end = attributes.find(' ').unwrap_or(attributes.len());
+                value = attributes.get(..end).unwrap();
+                attributes = attributes.get(end..).unwrap();
+            }
+            attributes = attributes.trim();
+            let space = if prefix == "" { Namespace::None } else { space_of(prefix) };
+            dom.append_attribute(element, Attribute::new(space, None, crate::text::units(local), crate::text::units(value))).ok().unwrap();
+        }
+        dom.insert(element, here, None, false).ok().unwrap();
+        if !is_alone {
+            open.push(element);
+        }
+    }
+}
+
+#[partial]
+fn tree_in(is_html: bool, mode: Mode, markup: &str) -> Tree {
+    let mut dom = Dom::with_limit(4_000_000);
+    let document = dom.create_document(is_html, b"text/html").ok().unwrap();
+    dom.set_mode(document, mode).ok().unwrap();
+    fill(&mut dom, document, document, markup);
+    Tree { dom, document }
+}
+
+#[partial]
+fn tree(markup: &str) -> Tree {
+    tree_in(true, Mode::NoQuirks, markup)
+}
+
+#[partial]
+fn by_id(dom: &Dom, root: NodeId, id: &str) -> NodeId {
+    let wanted = crate::text::units(id);
+    for element in dom.descendant_elements(root).ok().unwrap() {
+        if dom.attribute_value(element, b"id").ok().unwrap().as_deref() == Some(wanted.as_slice()) {
+            return element;
+        }
+    }
+    panic!("no such id")
+}
+
+#[partial]
+fn id_of(dom: &Dom, element: NodeId) -> String {
+    match dom.attribute_value(element, b"id").ok().unwrap() {
+        Some(value) => String::from_utf16_lossy(value.as_slice()),
+        None => "?".to_string(),
+    }
+}
+
+/// The ids of these elements, with spaces between them.
+#[partial]
+fn ids(dom: &Dom, elements: &[NodeId]) -> String {
+    let mut out = String::new();
+    for &element in elements {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(id_of(dom, element).as_str());
+    }
+    out
+}
+
+#[partial]
+fn read(text: &str) -> Selectors {
+    match Selectors::parse(text) {
+        Ok(selectors) => selectors,
+        Err(error) => {
+            eprintln!("{text}: {:?}", error);
+            panic!("no selector")
+        }
+    }
+}
+
+#[partial]
+fn found_with(tree: &Tree, state: &State, selectors: &Selectors, root: NodeId) -> String {
+    let all = Finder::new(selectors, &tree.dom).with_state(state).all(root).ok().unwrap();
+    let first = Finder::new(selectors, &tree.dom).with_state(state).first(root).ok().unwrap();
+    assert!(first == all.first().copied());
+    ids(&tree.dom, all.as_slice())
+}
+
+#[partial]
+fn expect(tree: &Tree, text: &str, wanted: &str) {
+    let got = found_with(tree, &State::new(), &read(text), tree.document);
+    if got.as_str() != wanted {
+        eprintln!("{text}: found \"{got}\", not \"{wanted}\"");
+        panic!("wrong elements")
+    }
+}
+
+// ---- What matches
+
+const PAGE: &str = "<html id=h><div id=a class='x y'><p id=p1>1</p><p id=p2 class=y>2</p><span id=s title=en-US lang=en>3</span><em id=e></em></div>\
+<ul id=u><li id=l1></li><li id=l2 class=y></li><li id=l3></li><li id=l4 class=y></li></ul></html>";
+
+#[test]
+#[partial]
+fn names_ids_classes_and_attributes_match() {
+    let t = tree(PAGE);
+    expect(&t, "p", "p1 p2");
+    expect(&t, "*", "h a p1 p2 s e u l1 l2 l3 l4");
+    expect(&t, ".y", "a p2 l2 l4");
+    expect(&t, "div.x.y", "a");
+    expect(&t, "div.x.z", "");
+    expect(&t, "#s", "s");
+    expect(&t, "[title]", "s");
+    expect(&t, "[title=en-US]", "s");
+    expect(&t, "[title=en]", "");
+    expect(&t, "[title|=en]", "s");
+    expect(&t, "[title|=en-US]", "s");
+    expect(&t, "[title|=e]", "");
+    expect(&t, "[title^=en]", "s");
+    expect(&t, "[title^='']", "");
+    expect(&t, "[title$=US]", "s");
+    expect(&t, "[title$='']", "");
+    expect(&t, "[title*='-']", "s");
+    expect(&t, "[title*='']", "");
+    expect(&t, "[title*=nn]", "");
+    expect(&t, "[class~=x]", "a");
+    expect(&t, "[class~='x y']", "");
+    expect(&t, "[class~='']", "");
+    expect(&t, "p, em", "p1 p2 e");
+}
+
+#[test]
+#[partial]
+fn case_counts_as_the_document_says() {
+    // Names have no case for HTML elements in an HTML document, nor have the values of some attributes.
+    let markup = "<div id=a class=Big lang=EN title=T><svg:linearGradient id=g Lang=EN Box=1/><none:div id=n lang=EN/></div>";
+    let t = tree(markup);
+    expect(&t, "DIV", "a");
+    expect(&t, "div", "a n");
+    expect(&t, "linearGradient", "g");
+    expect(&t, "lineargradient", "");
+    expect(&t, "[LANG]", "a");
+    expect(&t, "[lang=en]", "a");
+    expect(&t, "[lang=en s]", "");
+    expect(&t, "[Box]", "g");
+    expect(&t, "[title=t]", "");
+    expect(&t, "[title=t i]", "a");
+    expect(&t, "[title=t I]", "a");
+    expect(&t, ".big", "");
+    expect(&t, "#A", "");
+    let quirky = tree_in(true, Mode::Quirks, markup);
+    expect(&quirky, ".big", "a");
+    expect(&quirky, "#A", "a");
+    expect(&quirky, "[title=t]", "");
+    let xml = tree_in(false, Mode::NoQuirks, markup);
+    expect(&xml, "DIV", "");
+    expect(&xml, "[lang=en]", "");
+    expect(&xml, "[LANG]", "");
+}
+
+#[test]
+#[partial]
+fn combinators_and_logic_match() {
+    let t = tree(PAGE);
+    expect(&t, "div p", "p1 p2");
+    expect(&t, "html p", "p1 p2");
+    expect(&t, "html > p", "");
+    expect(&t, "div > em", "e");
+    expect(&t, "#p1 + p", "p2");
+    expect(&t, "#p1 + span", "");
+    expect(&t, "#p1 ~ *", "p2 s e");
+    expect(&t, "div ~ ul > .y + li", "l3");
+    expect(&t, ":is(span, em)", "s e");
+    expect(&t, ":is(div, ul) > .y", "p2 l2 l4");
+    expect(&t, "p:not(.y)", "p1");
+    expect(&t, "li:not(ul > .y, #l1)", "l3");
+    expect(&t, ":where(#p2)", "p2");
+    expect(&t, ":is(:bogus, em)", "e");
+    expect(&t, ":is()", "");
+    expect(&t, "em:not(:is())", "e");
+    // The compounds that can be gone back over in more than one way.
+    let t = tree("<a id=1><b id=2><a id=3><c id=4><b id=5><c id=6><d id=7/></c></b></c></a></b></a>");
+    expect(&t, "a > b c > d", "7");
+    expect(&t, "a > b > c d", "");
+    expect(&t, "b > a c d", "7");
+}
+
+#[test]
+#[partial]
+fn has_looks_down_and_ahead() {
+    let t = tree(PAGE);
+    expect(&t, "div:has(> .y)", "a");
+    expect(&t, "p:has(+ span)", "p2");
+    expect(&t, "p:has(~ span)", "p1 p2");
+    expect(&t, ":has(em)", "h a");
+    expect(&t, "html:has(> em)", "");
+    expect(&t, "div:has(~ ul .y)", "a");
+    expect(&t, "div:has(+ ul > .y + li)", "a");
+    expect(&t, "div:has(+ ul > p)", "");
+    expect(&t, "div:has(p):has(em)", "a");
+    expect(&t, "div:not(:has(b))", "a");
+    expect(&t, "html:has(em) li:has(+ .y)", "l1 l3");
+    expect(&t, "li:is(:has(+ .y), :has(~ #l3)):not(.y)", "l1 l3");
+    // Both compounds are below the element, but what is in `:is()` may be anywhere.
+    expect(&t, "div:has(html p)", "");
+    expect(&t, "div:has(:is(html p))", "a");
+}
+
+#[test]
+#[partial]
+fn places_among_siblings_match() {
+    let t = tree(PAGE);
+    expect(&t, "li:nth-child(2n+1)", "l1 l3");
+    expect(&t, "li:nth-child(even)", "l2 l4");
+    expect(&t, "li:nth-child(-n+2)", "l1 l2");
+    expect(&t, "li:nth-child(0n+3)", "l3");
+    expect(&t, "li:nth-child(-2n-1)", "");
+    expect(&t, "li:nth-last-child(1)", "l4");
+    expect(&t, "li:nth-last-child(n+3)", "l1 l2");
+    expect(&t, "li:nth-child(2 of .y)", "l4");
+    expect(&t, "li:nth-last-child(2 of .y)", "l2");
+    expect(&t, "li:nth-child(2 of :nth-child(even of li))", "l4");
+    expect(&t, ".y:nth-last-child(1 of ul > :not(:last-child))", "");
+    expect(&t, ":nth-last-child(1 of ul > :not(:last-child))", "l3");
+    expect(&t, "ul:nth-child(1 of :has(.y ~ .y)) > li:first-child", "l1");
+    expect(&t, "div > :first-of-type", "p1 s e");
+    expect(&t, "div > :last-of-type", "p2 s e");
+    expect(&t, "div > :only-of-type", "s e");
+    expect(&t, "div > :nth-of-type(2)", "p2");
+    expect(&t, "div > :nth-last-of-type(2)", "p1");
+    expect(&t, "div > :last-child", "e");
+    expect(&t, "div > :first-child", "p1");
+    expect(&t, ":only-child", "h");
+    expect(&t, ":root", "h");
+    // Text and comments are no siblings, and types are of one namespace.
+    let t = tree("<div id=r>text<!-- --><a id=1/>text<svg:a id=2/><a id=3/><!-- --></div>");
+    expect(&t, "div > :first-child", "1");
+    expect(&t, ":last-child", "r 3");
+    expect(&t, "a:nth-of-type(2)", "3");
+    expect(&t, "div > :only-of-type", "2");
+}
+
+#[test]
+#[partial]
+fn what_is_empty_has_no_text_and_no_elements() {
+    let t = tree("<div id=r><a id=1></a><a id=2> \n\t</a><a id=3>x</a><a id=4><!-- --></a><a id=5><b id=6/></a></div>");
+    expect(&t, ":empty", "1 2 4 6");
+}
+
+#[test]
+#[partial]
+fn controls_match_as_html_says() {
+    let t = tree(
+        "<form id=o><fieldset id=f disabled><legend id=g><input id=i1/><fieldset id=f2><legend id=g2/><input id=i4/></fieldset></legend>\
+<legend id=g3><input id=i3/></legend><input id=i2 type=checkbox checked/></fieldset><button id=b disabled/>\
+<select id=s1 disabled><option id=o1/><optgroup id=q1><option id=o2/></optgroup></select>\
+<select id=s2><optgroup id=q2 disabled><option id=o3 selected/><hr id=r/></optgroup><option id=o4/></select>\
+<input id=t type=TEXT checked/><input id=y type=RADIO checked/><a id=l1 href=x/><a id=l2/><area id=l3 href=x/><svg:a id=l4 href=x/></form>",
+    );
+    expect(&t, ":disabled", "f i3 i2 b s1 o1 q1 o2 q2 o3");
+    expect(&t, ":enabled", "i1 f2 i4 s2 o4 t y");
+    expect(&t, ":checked", "i2 o3 y");
+    expect(&t, ":link", "l1 l3");
+    expect(&t, ":any-link", "l1 l3");
+    expect(&t, ":visited", "");
+    for id in ["f", "i1", "i3", "o2", "o4", "g", "b"] {
+        let element = by_id(&t.dom, t.document, id);
+        let by_selector = Finder::new(&read(":disabled"), &t.dom).matches(element) == Ok(true);
+        assert!(is_disabled(&t.dom, element) == Ok(by_selector));
+    }
+    // What the program says of a control counts for what can be checked, and for nothing else.
+    let mut state = State::new();
+    state.set_checked(by_id(&t.dom, t.document, "o4"), true);
+    state.set_checked(by_id(&t.dom, t.document, "o3"), false);
+    state.set_checked(by_id(&t.dom, t.document, "t"), true);
+    state.set_checked(by_id(&t.dom, t.document, "l2"), true);
+    assert!(found_with(&t, &state, &read(":checked"), t.document).as_str() == "i2 o4 y");
+}
+
+#[test]
+#[partial]
+fn directions_match_as_html_says() {
+    let t = tree(
+        "<html id=h><div id=a dir=rtl><p id=b>x</p><p id=c dir=LTR>y</p><bdi id=d>\u{5E9}\u{5DC}</bdi><span id=e dir=auto>abc</span>\
+<span id=f dir=auto>!<b id=k dir=ltr>abc</b><i id=m>\u{5E9}</i></span><p id=g dir=foo>z</p><span id=i dir=auto>123 <bdi id=j>abc</bdi></span>\
+<input id=n type=tel/><input id=o/><textarea id=q dir=auto>\u{627}</textarea><input id=v dir=auto value=\u{627}/><input id=w type=checkbox dir=auto value=\u{627}/></div>\
+<p id=z dir=auto>\u{10800}</p></html>",
+    );
+    expect(&t, ":dir(rtl)", "a b d f m g o q v z");
+    expect(&t, ":dir(LTR)", "h c e k i j n w");
+    expect(&t, ":dir(foo)", "");
+    let mut state = State::new();
+    state.set_value_rtl(by_id(&t.dom, t.document, "v"), false);
+    state.set_value_rtl(by_id(&t.dom, t.document, "e"), true);
+    assert!(found_with(&t, &state, &read(":dir(rtl)"), t.document).as_str() == "a b d f m g o q z");
+    assert!(is_rtl(&t.dom, &state, by_id(&t.dom, t.document, "v")) == Ok(false));
+    assert!(is_rtl(&t.dom, &State::new(), by_id(&t.dom, t.document, "v")) == Ok(true));
+}
+
+#[test]
+#[partial]
+fn half_a_surrogate_pair_is_left_to_right() {
+    let mut t = tree("<p id=a dir=auto/><p id=b dir=auto/>");
+    let mut both: DomString = Vec::new();
+    both.push(0xD802);
+    both.push(0x5D0);
+    let mut alone: DomString = Vec::new();
+    alone.push(0xDC00);
+    alone.push(0x5D0);
+    for (id, text) in [("a", both), ("b", alone)] {
+        let at = by_id(&t.dom, t.document, id);
+        let node = t.dom.create_text(t.document, text).ok().unwrap();
+        t.dom.insert(node, at, None, false).ok().unwrap();
+    }
+    expect(&t, ":dir(rtl)", "");
+}
+
+#[test]
+#[partial]
+fn headings_match_with_their_offsets() {
+    let t = tree(
+        "<h1 id=a/><h2 id=b/><p id=c/><section id=s headingoffset=1><h3 id=d/><div id=v headingoffset=' +7x' headingreset><h6 id=e/><h1 id=f/></div>\
+<div id=w headingoffset=-1><h1 id=g headingoffset=99999999999999999999999/></div></section><svg:h1 id=n/>",
+    );
+    expect(&t, ":heading", "a b d e f g");
+    expect(&t, ":heading(2, 4)", "b d");
+    expect(&t, ":heading(9)", "e g");
+    expect(&t, ":heading(8)", "f");
+    expect(&t, ":heading(0, -1, 99999999999999999999)", "");
+}
+
+#[test]
+#[partial]
+fn what_only_the_program_knows_is_in_the_state() {
+    let t = tree(PAGE);
+    let id = |name: &str| -> NodeId { by_id(&t.dom, t.document, name) };
+    let state = State::new().with_hover(id("p2")).with_active(id("l3")).with_focus(id("s"), true).with_target(id("u"));
+    let found = |text: &str| -> String { found_with(&t, &state, &read(text), t.document) };
+    assert!(found(":hover").as_str() == "h a p2");
+    assert!(found(":active").as_str() == "h u l3");
+    assert!(found(":focus").as_str() == "s");
+    assert!(found(":focus-visible").as_str() == "s");
+    assert!(found(":focus-within").as_str() == "h a s");
+    assert!(found(":target").as_str() == "u");
+    let hidden = State::new().with_focus(id("s"), false);
+    assert!(found_with(&t, &hidden, &read(":focus-visible"), t.document).as_str() == "");
+    assert!(found_with(&t, &hidden, &read(":focus"), t.document).as_str() == "s");
+    for text in [":hover", ":active", ":focus", ":focus-visible", ":focus-within", ":target"] {
+        expect(&t, text, "");
+        assert!(Finder::new(&read(text), &t.dom).all(t.document).ok().unwrap().is_empty());
+    }
+    // A state from before the element went is no error.
+    assert!(found_with(&t, &State::new().with_hover(1_000_000), &read(":hover"), t.document).as_str() == "");
+    assert!(state.hover() == Some(id("p2")) && state.active() == Some(id("l3")) && state.focus() == Some(id("s")));
+    assert!(state.is_focus_shown() && state.target() == Some(id("u")));
+    let mut other = State::new().with_target(id("u"));
+    assert!(state.has_same_controls(&other) && state != other);
+    other.set_checked(3, true);
+    assert!(!state.has_same_controls(&other) && other.checked(3) == Some(true) && other.checked(4).is_none());
+    let mut other = State::new().with_target(id("u"));
+    other.set_value_rtl(3, true);
+    assert!(!state.has_same_controls(&other) && other.value_rtl(3) == Some(true));
+}
+
+/// The links in the first column of tables: the README's example.
+fn links(dom: &Dom, document: NodeId) -> Option<Vec<NodeId>> {
+    let selectors = Selectors::parse("td:first-child a[href], th:first-child a[href]").ok()?;
+    Finder::new(&selectors, dom).all(document).ok()
+}
+
+#[test]
+#[partial]
+fn the_example_of_the_readme_finds_links() {
+    let t = tree("<table><tr><th><a id=1 href=x/></th><td><a id=2 href=x/></td></tr><tr><td><b><a id=3 href=x/></b><a id=4/></td><td/></tr></table>");
+    assert!(ids(&t.dom, links(&t.dom, t.document).unwrap().as_slice()).as_str() == "1 3");
+}
+
+// ---- :scope
+
+#[test]
+#[partial]
+fn scope_is_what_each_function_says() {
+    let mut t = tree(PAGE);
+    let (a, p1, u) = (by_id(&t.dom, t.document, "a"), by_id(&t.dom, t.document, "p1"), by_id(&t.dom, t.document, "u"));
+    let h = by_id(&t.dom, t.document, "h");
+    let children = read(":scope > *");
+    let scope = read(":scope");
+    // Below an element it is that element, and other parts may be outside.
+    assert!(found_with(&t, &State::new(), &children, a).as_str() == "p1 p2 s e");
+    assert!(found_with(&t, &State::new(), &read("html > div > p"), a).as_str() == "p1 p2");
+    assert!(found_with(&t, &State::new(), &scope, a).as_str() == "");
+    // Below a document it is the root element.
+    assert!(found_with(&t, &State::new(), &children, t.document).as_str() == "a u");
+    assert!(found_with(&t, &State::new(), &scope, t.document).as_str() == "h");
+    // The element itself for `matches` and `closest`.
+    assert!(Finder::new(&scope, &t.dom).matches(p1) == Ok(true));
+    assert!(Finder::new(&children, &t.dom).matches(p1) == Ok(false));
+    assert!(Finder::new(&read("div:not(:scope)"), &t.dom).closest(p1) == Ok(Some(a)));
+    assert!(Finder::new(&read("div:not(:scope)"), &t.dom).closest(a) == Ok(None));
+    assert!(Finder::new(&read(":has(> :scope)"), &t.dom).closest(p1) == Ok(Some(a)));
+    // The root element for the other two.
+    assert!(Finder::new(&scope, &t.dom).matches_one(0, p1) == Ok(false));
+    assert!(Finder::new(&scope, &t.dom).matches_one(0, h) == Ok(true));
+    let part = scope.get(0).unwrap().compounds().first().unwrap().parts().first().copied().unwrap();
+    assert!(Finder::new(&scope, &t.dom).matches_part(part, p1) == Ok(false));
+    assert!(Finder::new(&scope, &t.dom).matches_part(part, h) == Ok(true));
+    // `with_scope` counts for all.
+    assert!(Finder::new(&children, &t.dom).with_scope(u).all(t.document).ok().unwrap().len() == 4);
+    assert!(Finder::new(&children, &t.dom).with_scope(u).all(a).ok().unwrap().is_empty());
+    assert!(Finder::new(&children, &t.dom).with_scope(a).matches(p1) == Ok(true));
+    assert!(Finder::new(&children, &t.dom).with_scope(a).matches_one(0, p1) == Ok(true));
+    assert!(Finder::new(&scope, &t.dom).with_scope(a).matches_part(part, a) == Ok(true));
+    assert!(Finder::new(&children, &t.dom).with_scope(t.document).matches(a) == Ok(true));
+    assert!(Finder::new(&scope, &t.dom).with_scope(a).closest(p1) == Ok(Some(a)));
+    // An element without a document is no root element, but can be the scope.
+    let alone = t.dom.create_element(t.document, Namespace::Html, None, ascii(b"div")).ok().unwrap();
+    fill(&mut t.dom, t.document, alone, "<b id=b1><i id=i1/></b><b id=b2/>");
+    assert!(found_with(&t, &State::new(), &children, alone).as_str() == "b1 b2");
+    assert!(found_with(&t, &State::new(), &read(":root *"), alone).as_str() == "");
+    assert!(found_with(&t, &State::new(), &read("div > b + b"), alone).as_str() == "b2");
+    assert!(Finder::new(&scope, &t.dom).matches_one(0, alone) == Ok(false));
+}
+
+#[test]
+#[partial]
+fn a_fragment_as_the_scope_is_no_element() {
+    let mut t = tree("<html id=h/>");
+    let fragment = t.dom.create_fragment(t.document).ok().unwrap();
+    fill(&mut t.dom, t.document, fragment, "<a id=1 class=x><a id=2/></a><b id=3><a id=4/></b><a id=5/>");
+    let found = |text: &str| -> String { found_with(&t, &State::new(), &read(text), fragment) };
+    assert!(found(":scope > a").as_str() == "1 5");
+    assert!(found(":scope a").as_str() == "1 2 4 5");
+    assert!(found(":scope").as_str() == "");
+    assert!(found(":scope > a + b > a").as_str() == "4");
+    assert!(found(":is(:scope, b) > a").as_str() == "1 4 5");
+    assert!(found(":where(:scope) > b").as_str() == "3");
+    assert!(found(":scope:has(b) > a").as_str() == "1 5");
+    assert!(found(":scope:has(i) > a").as_str() == "");
+    // It has no features, so nothing else matches it, not even what matches everything.
+    for text in ["* > #\\31", ":not(b) > #\\31", ":not(.x) > #\\35", ":has(b) > a", "*:scope > a", ":scope:not(b) > a", ":root > a", ":empty > a", ":scope + a"] {
+        assert!(found(text).as_str() == "");
+    }
+    assert!(found(":first-child").as_str() == "1 2 4");
+    assert!(found("a:nth-last-child(1 of a)").as_str() == "2 4 5");
+    // It is not the scope when an element below it is asked about.
+    let one = by_id(&t.dom, fragment, "1");
+    assert!(Finder::new(&read(":scope > a"), &t.dom).matches(one) == Ok(false));
+    assert!(Finder::new(&read(":scope > a"), &t.dom).with_scope(fragment).matches(one) == Ok(true));
+}
+
+#[test]
+#[partial]
+fn notes_do_not_outlive_their_scope() {
+    let t = tree(PAGE);
+    let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+    for text in [
+        ":not(:scope)", ":is(:scope > p, em)", ":has(:scope)", ":has(> :scope) *", ":scope > :not(.y) ~ *", ":nth-child(1 of :scope *)",
+        "div:has(p) ~ ul > :not(:scope + li)", ":scope ~ *", "* :scope *",
+    ] {
+        let selectors = read(text);
+        let mut kept = Finder::new(&selectors, &t.dom);
+        for _ in 0..3 {
+            for &element in &elements {
+                assert!(kept.matches(element) == Finder::new(&selectors, &t.dom).matches(element));
+                assert!(kept.closest(element) == Finder::new(&selectors, &t.dom).closest(element));
+                assert!(kept.all(element) == Finder::new(&selectors, &t.dom).all(element));
+                assert!(kept.matches_one(0, element) == Finder::new(&selectors, &t.dom).matches_one(0, element));
+            }
+        }
+    }
+}
+
+// ---- Asking about one selector or one part
+
+#[test]
+#[partial]
+fn pseudo_elements_match_only_one_by_one() {
+    let t = tree(PAGE);
+    let selectors = read("p::before, .y:after, em, #s::file-selector-button, ::before");
+    let p1 = by_id(&t.dom, t.document, "p1");
+    let mut finder = Finder::new(&selectors, &t.dom);
+    assert!(ids(&t.dom, finder.all(t.document).ok().unwrap().as_slice()).as_str() == "e");
+    assert!(finder.matches(p1) == Ok(false) && finder.closest(p1) == Ok(None) && finder.first(t.document) == Ok(Some(by_id(&t.dom, t.document, "e"))));
+    assert!(finder.matches_one(0, p1) == Ok(true));
+    assert!(finder.matches_one(1, p1) == Ok(false));
+    assert!(finder.matches_one(4, p1) == Ok(true));
+    assert!(finder.matches_one(3, by_id(&t.dom, t.document, "s")) == Ok(true));
+    assert!(finder.matches_one(5, p1) == Ok(false) && finder.matches_one(usize::MAX, p1) == Ok(false));
+    let elements: Vec<Option<PseudoElement>> = selectors.iter().map(|one| one.pseudo_element()).collect();
+    assert!(elements == [Some(PseudoElement::Before), Some(PseudoElement::After), None, Some(PseudoElement::FileSelectorButton), Some(PseudoElement::Before)]);
+}
+
+#[test]
+#[partial]
+fn a_part_of_other_selectors_has_its_own_answer() {
+    let t = tree(PAGE);
+    let own = read("p:is(.q, .r), em:not(.a .b)");
+    let other = read(":is(ul li, em), :not(p):nth-child(2 of .y), .y:has(+ li)");
+    let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+    let mut finder = Finder::new(&own, &t.dom);
+    for _ in 0..2 {
+        assert!(finder.all(t.document).is_ok());
+        for one in other.iter() {
+            for part in one.compounds().first().unwrap().parts() {
+                for &element in &elements {
+                    let text = match part.kind() {
+                        PartKind::Class(_) => ".y",
+                        PartKind::Selectors { kind: ListKind::Is, .. } => ":is(ul li, em)",
+                        PartKind::Selectors { kind: ListKind::Not, .. } => ":not(p)",
+                        PartKind::Selectors { kind: ListKind::Has, .. } => ":has(+ li)",
+                        PartKind::Nth { .. } => ":nth-child(2 of .y)",
+                        _ => panic!("another part"),
+                    };
+                    assert!(finder.matches_part(part, element) == Finder::new(&read(text), &t.dom).matches(element));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[partial]
+fn a_selector_can_be_taken_apart() {
+    let selectors = read("svg|a#b.c[d|=e]:hover > :nth-last-child(2n+1 of f, g):is(h, ?, i):dir(rtl):heading(1, 2)::after, *".trim_start_matches("svg|"));
+    assert!(selectors.len() == 2 && selectors.get(2).is_none() && selectors.iter().count() == 2);
+    let compounds = selectors.get(0).unwrap().compounds();
+    assert!(compounds.len() == 2 && compounds.first().unwrap().combinator() == Combinator::Descendant);
+    let parts = compounds.first().unwrap().parts();
+    assert!(parts.len() == 5);
+    assert!(matches!(parts.get(0).unwrap().kind(), PartKind::Type("a")));
+    assert!(matches!(parts.get(1).unwrap().kind(), PartKind::Id("b")));
+    assert!(matches!(parts.get(2).unwrap().kind(), PartKind::Class("c")));
+    assert!(matches!(parts.get(3).unwrap().kind(), PartKind::Attribute { name: "d", test: AttributeTest::DashMatch, value: "e" }));
+    assert!(matches!(parts.get(4).unwrap().kind(), PartKind::PseudoClass(PseudoClass::Hover)));
+    let last = compounds.get(1).unwrap();
+    assert!(last.combinator() == Combinator::Child);
+    let parts = last.parts();
+    let PartKind::Nth { kind: NthKind::LastChild, a: 2, b: 1, of: Some(list) } = parts.get(0).unwrap().kind() else { panic!("not nth") };
+    assert!(list.selectors().len() == 2);
+    let PartKind::Selectors { kind: ListKind::Is, list } = parts.get(1).unwrap().kind() else { panic!("not is") };
+    let inner = list.selectors();
+    assert!(inner.len() == 3 && inner.get(1).unwrap().compounds().is_empty() && !inner.get(2).unwrap().compounds().is_empty());
+    assert!(matches!(parts.get(2).unwrap().kind(), PartKind::Dir("rtl")));
+    let PartKind::Heading(levels) = parts.get(3).unwrap().kind() else { panic!("not heading") };
+    assert!(levels == [1, 2]);
+    assert!(matches!(parts.get(4).unwrap().kind(), PartKind::PseudoElement(PseudoElement::After)));
+    let parts = selectors.get(1).unwrap().compounds().first().unwrap().parts();
+    assert!(matches!(parts.first().unwrap().kind(), PartKind::Universal));
+}
+
+// ---- Reading
+
+#[partial]
+fn refused(text: &str, kind: SelectorErrorKind, at: usize) {
+    match Selectors::parse(text) {
+        Ok(_) => {
+            eprintln!("{text} is read");
+            panic!("read")
+        }
+        Err(error) => if error.kind() != kind || error.at() != at {
+            eprintln!("{text}: {:?} at {}", error.kind(), error.at());
+            panic!("another error")
+        },
+    }
+}
+
+#[test]
+#[partial]
+fn what_is_no_selector_is_refused_with_its_place() {
+    refused("", SelectorErrorKind::Empty, 0);
+    refused("  ", SelectorErrorKind::Empty, 2);
+    refused("a,", SelectorErrorKind::Empty, 2);
+    refused("a,,b", SelectorErrorKind::Empty, 2);
+    refused("p >", SelectorErrorKind::Empty, 3);
+    refused("> p", SelectorErrorKind::Unexpected, 0);
+    refused("p > > a", SelectorErrorKind::Unexpected, 4);
+    refused("p..x", SelectorErrorKind::Unexpected, 1);
+    refused("p.5x", SelectorErrorKind::Unexpected, 1);
+    refused(".a b.", SelectorErrorKind::Unexpected, 4);
+    refused("#1a", SelectorErrorKind::Unexpected, 0);
+    refused(".a/**/b", SelectorErrorKind::Unexpected, 6);
+    refused("&", SelectorErrorKind::Unexpected, 0);
+    refused("a || b", SelectorErrorKind::Unexpected, 2);
+    refused("p:bogus", SelectorErrorKind::UnknownPseudoClass, 1);
+    refused("p:lang(en)", SelectorErrorKind::UnknownPseudoClass, 1);
+    refused("p:has", SelectorErrorKind::UnknownPseudoClass, 1);
+    refused("p:hover(a)", SelectorErrorKind::UnknownPseudoClass, 1);
+    refused("p: hover", SelectorErrorKind::Unexpected, 1);
+    refused("p::bogus", SelectorErrorKind::UnknownPseudoElement, 1);
+    refused("p::before()", SelectorErrorKind::UnknownPseudoElement, 1);
+    refused(":file-selector-button", SelectorErrorKind::UnknownPseudoClass, 0);
+    refused("::before:hover", SelectorErrorKind::MisplacedPseudoElement, 8);
+    refused("::before p", SelectorErrorKind::MisplacedPseudoElement, 9);
+    refused("::before > p", SelectorErrorKind::MisplacedPseudoElement, 9);
+    refused(":not(::before)", SelectorErrorKind::MisplacedPseudoElement, 5);
+    refused("p:not(a:before)", SelectorErrorKind::MisplacedPseudoElement, 7);
+    refused("a|b", SelectorErrorKind::UndeclaredPrefix, 0);
+    refused("[a|b]", SelectorErrorKind::UndeclaredPrefix, 1);
+    refused(":not(a|b)", SelectorErrorKind::UndeclaredPrefix, 5);
+    for text in ["[]", "[a=]", "[=b]", "[a b]", "[a=b c]", "[a=b i i]", "[a=1]", "[a~ =b]", "[a!=b]", "[*]", "[*=b]", "[*|*=b]", "[a=b", "[| a]", "[* |a]", "[a==b]"] {
+        if text != "[a=b" {
+            refused(text, SelectorErrorKind::BadAttribute, 0);
+        }
+    }
+    refused(":not()", SelectorErrorKind::Empty, 5);
+    refused("a:has()", SelectorErrorKind::Empty, 6);
+    refused(":not(p, :bogus)", SelectorErrorKind::UnknownPseudoClass, 8);
+    refused(":has(p, :bogus)", SelectorErrorKind::UnknownPseudoClass, 8);
+    refused(":nth-child(1 of :bogus)", SelectorErrorKind::UnknownPseudoClass, 16);
+    refused(":not(:bogus) ?", SelectorErrorKind::UnknownPseudoClass, 5);
+    refused("a, :not(:not(:x)), ?", SelectorErrorKind::UnknownPseudoClass, 13);
+    refused(":has(:has(a))", SelectorErrorKind::NestedHas, 5);
+    refused(":has(:not(b:has(a)))", SelectorErrorKind::NestedHas, 11);
+    for text in [
+        ":nth-child()", ":nth-child(2n+)", ":nth-child(2 of)", ":nth-child(of a)", ":nth-of-type(2 of a)", ":nth-last-of-type(2 of a)", ":nth-child(2n/**/of a)",
+        ":dir()", ":dir(a b)", ":dir('a')", ":heading()", ":heading(1.0)", ":heading(1,)", ":heading(1 2)", ":heading(n)", ":heading(1%)",
+    ] {
+        if text == ":nth-child(2 of)" {
+            refused(text, SelectorErrorKind::Empty, 15);
+        } else {
+            refused(text, SelectorErrorKind::BadArgument, 0);
+        }
+    }
+}
+
+#[test]
+#[partial]
+fn mistakes_are_forgiven_where_the_standard_says() {
+    for text in [":is(p, :bogus)", ":where(,)", ":is(::before, a)", ":has(:is(:has(*)))", ":is(:not(:is(a), ?), b)", ":where({}, (), ;!)", ":is()", ":is( )", ":not(:is())"] {
+        assert!(read(text).has_forgiven());
+    }
+    for text in [":is(p, a)", ":not(p)", ":has(:where(a))", "p, a"] {
+        assert!(!read(text).has_forgiven());
+    }
+    // But no broken string or address, nor a bracket that closes nothing.
+    for text in [":is(p, [q)", ":where({p)", ":is((p])", ":is(p, 'q\n)", ":is(url(a b))"] {
+        refused(text, SelectorErrorKind::BadArgument, 0);
+    }
+    // `[q` is closed by the end of the text, and right.
+    assert!(!read(":is(p, [q").has_forgiven());
+    let t = tree(PAGE);
+    expect(&t, ":is(:not(:bogus), em)", "e");
+    expect(&t, ":is(:is(:bogus, em), s:has(:has(a)))", "e");
+    expect(&t, ":not(:is(:bogus)):is(em)", "e");
+}
+
+#[test]
+#[partial]
+fn lists_can_be_in_each_other_to_a_limit() {
+    let nested = |depth: usize| -> String {
+        let mut text = String::new();
+        for _ in 0..depth {
+            text.push_str(":not(");
+        }
+        text.push('p');
+        for _ in 0..depth {
+            text.push(')');
+        }
+        text
+    };
+    let t = tree("<div id=d/><p id=p/>");
+    expect(&t, nested(MAX_NESTING).as_str(), "p");
+    expect(&t, nested(MAX_NESTING - 1).as_str(), "d");
+    refused(nested(MAX_NESTING + 1).as_str(), SelectorErrorKind::TooDeep, 5 * MAX_NESTING);
+    // A long row of them is no depth, and nothing calls itself however many there are.
+    refused(nested(200_000).as_str(), SelectorErrorKind::TooDeep, 5 * MAX_NESTING);
+    let mut row = String::new();
+    for _ in 0..2_000 {
+        row.push_str(":not(:is(a, b))");
+    }
+    expect(&t, row.as_str(), "d p");
+}
+
+#[test]
+#[partial]
+fn tokens_of_a_sheet_are_read_where_they_are() {
+    let css = snip::Css::new("@media x { a > .b, i:bogus { } }").ok().unwrap();
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    for item in css.rules() {
+        if let snip::Item::Rule(rule) = item {
+            for inner in rule.block().unwrap().contents() {
+                if let snip::Item::Rule(rule) = inner {
+                    places.push(rule.prelude().indices());
+                }
+            }
+        }
+    }
+    let &(start, end) = places.first().unwrap();
+    match Selectors::from_css(&css, start, end, &Namespaces::new()) {
+        Err(error) => assert!(error.kind() == SelectorErrorKind::UnknownPseudoClass && error.at() == 20),
+        Ok(_) => panic!("read"),
+    }
+    assert!(Selectors::from_css(&css, start, start + 6, &Namespaces::new()).ok().unwrap().to_string().as_str() == "a > .b");
+    assert!(Selectors::from_css(&css, 1_000, 2_000, &Namespaces::new()).is_err());
+}
+
+#[test]
+#[partial]
+fn selectors_are_weighed() {
+    let cases: [(&str, u32, u32, u32); 17] = [
+        ("*", 0, 0, 0), ("li", 0, 0, 1), ("ul li.red", 0, 1, 2), ("#x a:hover", 1, 1, 1), (":is(#a, .b) p", 1, 0, 1), (":where(#a) p", 0, 0, 1),
+        (":not(.a, #b)", 1, 0, 0), (":nth-child(2 of #a, .b)", 1, 1, 0), (":nth-of-type(2)", 0, 1, 0), ("p::before", 0, 0, 2), ("div:has(> .x, #y)", 1, 0, 1),
+        ("[a][b=c]:dir(ltr):heading(1)", 0, 4, 0), (":is(.a .b .c, #d)", 1, 0, 0), (":is(.a .b .c, d)", 0, 3, 0), (":is(#a:bogus, b)", 0, 0, 1), (":is()", 0, 0, 0),
+        (":not(:is(:not(.a.b), a a a))", 0, 2, 0),
+    ];
+    for (text, ids, classes, types) in cases {
+        let weight = read(text).get(0).unwrap().specificity();
+        assert!(weight.ids() == ids && weight.classes() == classes && weight.types() == types);
+    }
+    let selectors = read("a, .b, #c, a a, a.b");
+    let weights: Vec<Specificity> = selectors.iter().map(|one| one.specificity()).collect();
+    assert!(weights.iter().copied().max() == Some(read("#c").get(0).unwrap().specificity()));
+    assert!(weights.get(0) < weights.get(3) && weights.get(3) < weights.get(1) && weights.get(1) < weights.get(4) && weights.get(4) < weights.get(2));
+}
+
+// ---- Writing
+
+#[partial]
+fn written_with(text: &str, namespaces: &Namespaces) -> String {
+    let once = Selectors::parse_with(text, namespaces).ok().unwrap().to_string();
+    let twice = Selectors::parse_with(once.as_str(), namespaces).ok().unwrap().to_string();
+    if once != twice {
+        eprintln!("{text}: {once}, then {twice}");
+        panic!("not the same again")
+    }
+    once
+}
+
+#[partial]
+fn writes(text: &str, wanted: &str) {
+    let got = written_with(text, &Namespaces::new());
+    if got.as_str() != wanted {
+        eprintln!("{text}: {got}, not {wanted}");
+        panic!("written otherwise")
+    }
+}
+
+#[test]
+#[partial]
+fn selectors_are_written_as_cssom_says() {
+    writes("a>b+c~d  e,f", "a > b + c ~ d e, f");
+    writes("*.a", ".a");
+    writes("*", "*");
+    writes("*|*", "*");
+    writes("*|a", "a");
+    writes("|a", "|a");
+    writes("|*.b", "|*.b");
+    writes("A.B#C", "A.B#C");
+    writes("[ a ]", "[a]");
+    writes("[a = b]", "[a=\"b\"]");
+    writes("[a~='b\"\\\\' I][b|=c s][c^=d][d$=e][e*=f][*|g][|h]", "[a~=\"b\\\"\\\\\" i][b|=\"c\" s][c^=\"d\"][d$=\"e\"][e*=\"f\"][*|g][h]");
+    writes(":HOVER:Before", ":hover::before");
+    writes("a::AFTER", "a::after");
+    writes(":not( a , b )", ":not(a, b)");
+    writes(":has(> a, +b, ~ c, d)", ":has(> a, + b, ~ c, d)");
+    writes(":nth-child(even):nth-child( odd ):nth-child(+3n - 2)", ":nth-child(2n):nth-child(2n+1):nth-child(3n-2)");
+    writes(":nth-child(n):nth-child(-n+1):nth-child(1n+0):nth-child(0n+5)", ":nth-child(n):nth-child(-n+1):nth-child(n):nth-child(5)");
+    writes(":nth-last-child(2n of a,b):nth-of-type(1):nth-last-of-type(1)", ":nth-last-child(2n of a, b):nth-of-type(1):nth-last-of-type(1)");
+    writes(":dir( RTL ):heading( 1,2 )", ":dir(RTL):heading(1, 2)");
+    writes(".\\31 a#-\\30.\\-.a\\.b.\\\u{80}.\\D7 .\u{E9}.\\0", ".\\31 a#-\\30 .\\-.a\\.b.\\\u{80}.\\\u{D7}.\u{E9}.\u{FFFD}");
+    writes(":is(a, :bogus( x ), b)", ":is(a, :bogus( x ), b)");
+    writes(":is(,)", ":is(, )");
+    writes(":is( )", ":is()");
+    writes(":where(:is(?), ::before:HOVER  )", ":where(:is(?), ::before:HOVER)");
+}
+
+#[test]
+#[partial]
+fn what_the_end_left_open_is_written_closed() {
+    writes(":is((", ":is(())");
+    writes(":is(p, (a", ":is(p, (a))");
+    writes(":is(p, ([a='b", ":is(p, ([a='b']))");
+    writes(":is(p ", ":is(p)");
+    writes("[a='b", "[a=\"b\"]");
+    writes("a:not(b", "a:not(b)");
+    writes(":nth-child(2n of a", ":nth-child(2n of a)");
+}
+
+// ---- Namespaces
+
+#[test]
+#[partial]
+fn names_are_of_their_namespaces() {
+    let t = tree("<div id=d u=1 x:u=2><svg:a id=g class=c/><x:a id=x class=c/><none:a id=n class=c/><a id=a class=c/></div>");
+    let html = "http://www.w3.org/1999/xhtml";
+    let spaces = Namespaces::new().with("x", "urn:y").with("x", "urn:x").with("s", "http://www.w3.org/2000/svg").with("none", "");
+    let expect_in = |spaces: &Namespaces, text: &str, wanted: &str| {
+        let selectors = Selectors::parse_with(text, spaces).ok().unwrap();
+        let got = found_with(&t, &State::new(), &selectors, t.document);
+        if got.as_str() != wanted {
+            eprintln!("{text}: {got}, not {wanted}");
+            panic!("wrong elements")
+        }
+        // What is written means the same.
+        let again = Selectors::parse_with(selectors.to_string().as_str(), spaces).ok().unwrap();
+        assert!(found_with(&t, &State::new(), &again, t.document) == got);
+        written_with(text, spaces);
+    };
+    expect_in(&spaces, "a", "g x n a");
+    expect_in(&spaces, "x|a", "x");
+    expect_in(&spaces, "s|*", "g");
+    expect_in(&spaces, "|a", "n");
+    expect_in(&spaces, "none|a", "n");
+    expect_in(&spaces, "*|a", "g x n a");
+    expect_in(&spaces, "[x|u='2']", "d");
+    expect_in(&spaces, "[|u='2']", "");
+    expect_in(&spaces, "[u='1']", "d");
+    expect_in(&spaces, "[*|u='2']", "d");
+    assert!(Selectors::parse_with("X|a", &spaces).is_err());
+    // A default namespace holds for names, and for compounds without one.
+    let spaces = Namespaces::new().with_default(html).with("h", html).with("s", "http://www.w3.org/2000/svg");
+    expect_in(&spaces, "a", "a");
+    expect_in(&spaces, ".c", "a");
+    expect_in(&spaces, "*.c", "a");
+    expect_in(&spaces, "*|*.c", "g x n a");
+    expect_in(&spaces, "s|*", "g");
+    expect_in(&spaces, "div > :last-child", "a");
+    expect_in(&spaces, "[u]", "d");
+    // But not for the last compound in `:is()`, `:where()` and `:not()`, unless that has a name or a `*`.
+    expect_in(&spaces, "*|*:is(.c)", "g x n a");
+    expect_in(&spaces, "*|*:where(.c)", "g x n a");
+    expect_in(&spaces, "*|*:is(*.c)", "a");
+    expect_in(&spaces, "*|*:is(a)", "a");
+    expect_in(&spaces, "*|*:not(.c)", "d");
+    expect_in(&spaces, "*|*:not(*.c)", "d g x n");
+    expect_in(&spaces, "*|*:is(:not(.b))", "d g x n a");
+    expect_in(&spaces, "*|*:is(.c + .c)", "");
+    expect_in(&spaces, "*|*:is(*|*.c + .c)", "x n a");
+    // It holds in `:has()` and behind `of`.
+    expect_in(&spaces, "*|*:has(+ .c)", "n");
+    expect_in(&spaces, "*|*:has(+ *|*.c)", "g x n");
+    expect_in(&spaces, "*|*:nth-child(1 of .c)", "a");
+    expect_in(&spaces, "*|*:nth-child(1 of *|*.c)", "g");
+    assert!(written_with("h|a, s|a, *|a, *|*.b, h|*.b, *.b", &spaces).as_str() == "a, s|a, *|a, *|*.b, .b, .b");
+    assert!(written_with(":is(*.b, .b), :is(a *.b)", &spaces).as_str() == ":is(*.b, .b), :is(a *.b)");
+}
+
+// ---- Errors of a search
+
+#[test]
+#[partial]
+fn numbers_of_no_element_are_errors() {
+    let mut t = tree("<p id=p>x</p>");
+    let gone = t.dom.create_element(t.document, Namespace::Html, None, ascii(b"p")).ok().unwrap();
+    t.dom.release_tree(gone).ok().unwrap();
+    let text = t.dom.first_child(by_id(&t.dom, t.document, "p")).ok().unwrap().unwrap();
+    let selectors = read("p");
+    let part = selectors.get(0).unwrap().compounds().first().unwrap().parts().first().copied().unwrap();
+    let mut finder = Finder::new(&selectors, &t.dom);
+    for (node, exception) in [(gone, Exception::Stale), (9_999_999, Exception::Stale), (text, Exception::InvalidState), (t.document, Exception::InvalidState)] {
+        let error = Some(FindError::Tree(exception));
+        assert!(finder.matches(node).err() == error);
+        assert!(finder.matches_one(0, node).err() == error);
+        assert!(finder.matches_part(part, node).err() == error);
+        assert!(finder.closest(node).err() == error);
+        assert!(is_disabled(&t.dom, node).err() == Some(exception));
+        assert!(is_rtl(&t.dom, &State::new(), node).err() == Some(exception));
+    }
+    // A search below a node needs no element, only a node.
+    assert!(finder.all(text).ok().unwrap().is_empty() && finder.first(text) == Ok(None));
+    assert!(finder.all(gone).err() == Some(FindError::Tree(Exception::Stale)));
+    assert!(finder.first(gone).err() == Some(FindError::Tree(Exception::Stale)));
+    assert!(Finder::new(&selectors, &t.dom).with_scope(gone).all(t.document).err() == Some(FindError::Tree(Exception::Stale)));
+    // A text as the scope is no element.
+    assert!(Finder::new(&read(":scope"), &t.dom).with_scope(text).all(t.document).ok().unwrap().is_empty());
+}
+
+#[test]
+#[partial]
+fn too_much_work_ends_a_finder() {
+    let t = tree(PAGE);
+    for text in ["p", "div p", "div:has(p) > p", ":dir(rtl)", "li:nth-child(1 of .y)", ":not(:is(a b))"] {
+        let selectors = read(text);
+        let mut free = Finder::new(&selectors, &t.dom);
+        let wanted = free.all(t.document);
+        let needed = free.steps();
+        assert!(needed > 0);
+        assert!(Finder::new(&selectors, &t.dom).with_max_steps(needed).all(t.document) == wanted);
+        let p1 = by_id(&t.dom, t.document, "p1");
+        for limit in 0..needed {
+            let mut finder = Finder::new(&selectors, &t.dom).with_max_steps(limit);
+            assert!(finder.all(t.document) == Err(FindError::TooMuchWork));
+            // And so says every later call.
+            assert!(finder.matches(p1) == Err(FindError::TooMuchWork));
+            assert!(finder.matches_one(0, p1) == Err(FindError::TooMuchWork));
+            assert!(finder.first(t.document) == Err(FindError::TooMuchWork));
+            assert!(finder.closest(p1) == Err(FindError::TooMuchWork));
+        }
+        // The steps of all calls count together.
+        let mut finder = Finder::new(&selectors, &t.dom).with_max_steps(needed + 3);
+        assert!(finder.all(t.document).is_ok() && finder.all(t.document).is_err());
+    }
+}
+
+#[test]
+#[partial]
+fn errors_say_what_is_wrong() {
+    assert!(Selectors::parse("a:b").err().unwrap().to_string().as_str() == "an unknown pseudo-class");
+    assert!(FindError::TooMuchWork.to_string().as_str() == "the search takes more steps than it may");
+    assert!(FindError::Tree(Exception::Stale).to_string().as_str() == "the number names no node");
+    assert!(FindError::Tree(Exception::InvalidState).to_string().as_str() == "the node is no element");
+}
+
+// ---- Against a matcher that tries everything
+
+/// Random numbers, the same in each run.
+#[derive(Clone, Copy)]
+struct Dice {
+    state: u64,
+}
+
+impl Dice {
+    /// One of the numbers below `sides`.
+    #[partial]
+    fn roll(&mut self, sides: usize) -> usize {
+        self.state = self.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.state >> 33) as usize) % sides
+    }
+
+    #[partial]
+    fn pick(&mut self, from: &[&'static str]) -> &'static str {
+        let at = self.roll(from.len());
+        from[at]
+    }
+}
+
+#[derive(Drop)]
+struct Naive<'a> {
+    dom: &'a Dom,
+    scope: Option<NodeId>,
+    elements: Vec<NodeId>,
+}
+
+impl<'a> Naive<'a> {
+    #[partial]
+    fn siblings(&self, element: NodeId) -> Vec<NodeId> {
+        match self.dom.parent(element).ok().unwrap() {
+            Some(parent) => self.dom.element_children(parent).ok().unwrap(),
+            None => {
+                let mut one: Vec<NodeId> = Vec::new();
+                one.push(element);
+                one
+            }
+        }
+    }
+
+    /// Whether `left` stands to `right` as the combinator says.
+    #[partial]
+    fn stand(&self, left: NodeId, combinator: Combinator, right: NodeId) -> bool {
+        let siblings = self.siblings(right);
+        let places = (siblings.iter().position(|&x| x == left), siblings.iter().position(|&x| x == right));
+        match combinator {
+            Combinator::Child => self.dom.parent(right).ok().unwrap() == Some(left),
+            Combinator::Descendant => left != right && self.dom.is_inclusive_ancestor(left, right).ok().unwrap(),
+            Combinator::NextSibling => matches!(places, (Some(x), Some(y)) if x + 1 == y),
+            Combinator::SubsequentSibling => matches!(places, (Some(x), Some(y)) if x < y),
+        }
+    }
+
+    /// Whether the compounds up to number `at` match with the last of them at `element`.
+    #[partial]
+    fn up_to(&self, compounds: &[Compound<'_>], at: usize, element: NodeId, anchor: Option<NodeId>) -> bool {
+        if !self.compound(compounds[at], element) {
+            return false;
+        }
+        let combinator = compounds[at].combinator();
+        if at == 0 {
+            return match anchor {
+                Some(anchor) => self.stand(anchor, combinator, element),
+                None => true,
+            };
+        }
+        self.elements.iter().any(|&left| self.stand(left, combinator, element) && self.up_to(compounds, at - 1, left, anchor))
+    }
+
+    #[partial]
+    fn selector(&self, selector: Selector<'_>, element: NodeId) -> bool {
+        let compounds = selector.compounds();
+        !compounds.is_empty() && self.up_to(compounds.as_slice(), compounds.len() - 1, element, None)
+    }
+
+    #[partial]
+    fn any(&self, list: List<'_>, element: NodeId) -> bool {
+        list.selectors().iter().any(|&one| self.selector(one, element))
+    }
+
+    #[partial]
+    fn compound(&self, compound: Compound<'_>, element: NodeId) -> bool {
+        compound.parts().iter().all(|&part| self.part(part, element))
+    }
+
+    #[partial]
+    fn part(&self, part: Part<'_>, element: NodeId) -> bool {
+        let node = self.dom.element(element).ok().unwrap();
+        let value = |name: &[u8]| -> String {
+            let units = self.dom.attribute_value(element, name).ok().unwrap().unwrap_or(Vec::new());
+            String::from_utf16_lossy(units.as_slice())
+        };
+        let count = |from_end: bool, counts: &dyn Fn(NodeId) -> bool| -> i64 {
+            let siblings = self.siblings(element);
+            let mine = siblings.iter().position(|&x| x == element).unwrap();
+            siblings.iter().enumerate().filter(|&(at, &x)| (if from_end { at >= mine } else { at <= mine }) && counts(x)).count() as i64
+        };
+        let is_type = |other: NodeId| -> bool { self.dom.element(other).ok().unwrap().local == node.local };
+        let everyone = |_: NodeId| -> bool { true };
+        match part.kind() {
+            PartKind::Type(name) => node.local == crate::text::units(name),
+            PartKind::Universal => true,
+            PartKind::Id(name) => value(b"id").as_str() == name,
+            PartKind::Class(name) => value(b"class").as_str().split(' ').any(|word| word == name),
+            PartKind::PseudoClass(which) => match which {
+                PseudoClass::FirstChild => count(false, &everyone) == 1,
+                PseudoClass::LastChild => count(true, &everyone) == 1,
+                PseudoClass::OnlyOfType => count(true, &is_type) == 1 && count(false, &is_type) == 1,
+                PseudoClass::Empty => self.dom.children(element).ok().unwrap().is_empty(),
+                PseudoClass::Scope => self.scope == Some(element),
+                _ => panic!("another pseudo-class"),
+            },
+            PartKind::Nth { kind, a, b, of } => {
+                if let Some(list) = of {
+                    if !self.any(list, element) {
+                        return false;
+                    }
+                }
+                let is_in = |other: NodeId| -> bool { match of { Some(list) => self.any(list, other), None => true } };
+                let place = match kind {
+                    NthKind::Child => count(false, &is_in),
+                    NthKind::LastChild => count(true, &is_in),
+                    NthKind::OfType => count(false, &is_type),
+                    NthKind::LastOfType => count(true, &is_type),
+                };
+                (0..100i64).any(|n| (a as i64) * n + (b as i64) == place)
+            }
+            PartKind::Selectors { kind, list } => match kind {
+                ListKind::Is | ListKind::Where => self.any(list, element),
+                ListKind::Not => !self.any(list, element),
+                ListKind::Has => list.selectors().iter().any(|one| {
+                    let compounds = one.compounds();
+                    self.elements.iter().any(|&end| self.up_to(compounds.as_slice(), compounds.len() - 1, end, Some(element)))
+                }),
+            },
+            _ => panic!("another part"),
+        }
+    }
+}
+
+#[partial]
+fn random_markup(dice: &mut Dice, size: usize) -> String {
+    let mut out = String::new();
+    let mut open: Vec<&'static str> = Vec::new();
+    for id in 0..size {
+        while !open.is_empty() && dice.roll(5) < 2 {
+            out.push_str("</");
+            out.push_str(open.pop().unwrap());
+            out.push('>');
+        }
+        let name = dice.pick(&["a", "b", "c"]);
+        out.push('<');
+        out.push_str(name);
+        out.push_str(" id=n");
+        out.push_str(id.to_string().as_str());
+        out.push_str(dice.pick(&["", " class=x", " class=y", " class='x y'"]));
+        out.push('>');
+        open.push(name);
+    }
+    while let Some(name) = open.pop() {
+        out.push_str("</");
+        out.push_str(name);
+        out.push('>');
+    }
+    out
+}
+
+#[partial]
+fn random_selector(dice: &mut Dice, depth: usize, is_in_has: bool, out: &mut String) {
+    let compounds = 1 + dice.roll(3);
+    for at in 0..compounds {
+        if at > 0 {
+            out.push_str(dice.pick(&[" ", " > ", " + ", " ~ "]));
+        }
+        out.push_str(dice.pick(&["a", "b", "c", "*", ".x", ".y", "*"]));
+        for _ in 0..dice.roll(3) {
+            let which = dice.roll(if depth == 0 { 6 } else { 13 });
+            match which {
+                0 => out.push_str(dice.pick(&[".x", ".y"])),
+                1 => out.push_str(dice.pick(&[":first-child", ":last-child", ":only-of-type", ":empty", ":scope", "#n3", "#n5"])),
+                2 | 3 => {
+                    out.push_str(dice.pick(&[":nth-child(", ":nth-last-child(", ":nth-of-type(", ":nth-last-of-type("]));
+                    out.push_str(dice.pick(&["2", "2n+1", "even", "-n+3", "3n-1", "n+2"]));
+                    out.push(')');
+                }
+                4 | 5 => {}
+                _ => {
+                    let mut is_has = is_in_has;
+                    out.push_str(if which < 8 {
+                        ":not("
+                    } else if which < 10 {
+                        dice.pick(&[":is(", ":where("])
+                    } else if which < 11 || is_in_has {
+                        dice.pick(&[":nth-child(2n+1 of ", ":nth-last-child(-n+2 of ", ":nth-last-child(2 of "])
+                    } else {
+                        is_has = true;
+                        dice.pick(&[":has(", ":has(> ", ":has(+ ", ":has(~ "])
+                    });
+                    random_selector(dice, depth - 1, is_has, out);
+                    if dice.roll(3) == 0 {
+                        out.push_str(", ");
+                        random_selector(dice, depth - 1, is_has, out);
+                    }
+                    out.push(')');
+                }
+            }
+        }
+    }
+}
+
+#[partial]
+fn compare_with_naive(seed: u64, rounds: usize) {
+    let mut dice = Dice { state: seed };
+    let mut hits: usize = 0;
+    for round in 0..rounds {
+        let size = 3 + dice.roll(9);
+        let markup = random_markup(&mut dice, size);
+        let t = tree(markup.as_str());
+        let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+        for _ in 0..6 {
+            let mut text = String::new();
+            random_selector(&mut dice, 2, false, &mut text);
+            if dice.roll(3) == 0 {
+                text.push_str(", ");
+                random_selector(&mut dice, 1, false, &mut text);
+            }
+            let selectors = read(text.as_str());
+            let again = read(selectors.to_string().as_str());
+            assert!(again.to_string() == selectors.to_string());
+            let scope = elements[dice.roll(elements.len())];
+            let naive = Naive { dom: &t.dom, scope: Some(scope), elements: elements.clone() };
+            let mut kept = Finder::new(&selectors, &t.dom).with_scope(scope);
+            let all = Finder::new(&again, &t.dom).with_scope(scope).all(t.document).ok().unwrap();
+            for turn in 0..3 {
+                for &element in &elements {
+                    let mut wanted = false;
+                    let mut at: usize = 0;
+                    for one in selectors.iter() {
+                        let is_match = naive.selector(one, element);
+                        wanted = wanted || is_match;
+                        assert!(kept.matches_one(at, element) == Ok(is_match));
+                        at += 1;
+                    }
+                    let got = kept.matches(element);
+                    let alone = Finder::new(&selectors, &t.dom).with_scope(scope).matches(element);
+                    if got != Ok(wanted) || alone != Ok(wanted) || all.contains(&element) != wanted {
+                        eprintln!("round {round}, turn {turn}: {text} in {markup}, scope {}, at {}: {wanted}", id_of(&t.dom, scope), id_of(&t.dom, element));
+                        panic!("another answer")
+                    }
+                    if wanted {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(hits > rounds);
+}
+
+#[test]
+#[partial]
+fn random_selectors_match_what_the_standard_says() {
+    compare_with_naive(1, 400);
+}
+
+#[test]
+#[partial]
+fn other_random_selectors_match_what_the_standard_says() {
+    compare_with_naive(77, 400);
+}
+
+// ---- How the work grows
+
+#[partial]
+fn repeated(before: &str, one: &str, count: usize, after: &str) -> String {
+    let mut out = before.to_string();
+    for _ in 0..count {
+        out.push_str(one);
+    }
+    out.push_str(after);
+    out
+}
+
+#[partial]
+fn steps_of(tree: &Tree, state: &State, selectors: &Selectors) -> u64 {
+    let mut finder = Finder::new(selectors, &tree.dom).with_state(state);
+    assert!(finder.all(tree.document).is_ok());
+    finder.steps()
+}
+
+#[test]
+#[partial]
+fn work_grows_with_the_tree_and_no_more() {
+    let row = |count: usize| -> Tree { tree(repeated("<div id=r>", "<p class=x></p><b dir=auto>.</b>", count, "</div>").as_str()) };
+    let bush = |count: usize| -> Tree {
+        tree(repeated("<fieldset disabled dir=auto headingoffset=1>", "<div><div><div class=x><input><h1></h1></input></div></div></div>", count, "</fieldset>").as_str())
+    };
+    for (small, large) in [(row(300), row(3_000)), (bush(100), bush(1_000))] {
+        for text in [
+            "p", "* ~ *", "q ~ * ~ * ~ *", "div * *", ":nth-child(odd)", ":nth-last-of-type(3n+1)", ":nth-child(2n of .x)", ":nth-last-child(2 of :nth-child(2n of p, .x))",
+            ":has(q)", ":has(> .x)", "*:has(~ q)", ":has(+ * > q)", "div:has(.x ~ q) *", ":not(:has(q)) :not(:has(~ q))", ":is(q *, * q) *", ":dir(rtl)", ":disabled", ":enabled",
+            ":heading(2)", ":empty", ":first-child", ":only-of-type", ":scope *", "* > * + *", ":is(:is(:is(* *) *) *) *",
+        ] {
+            let selectors = read(text);
+            let (few, many) = (steps_of(&small, &State::new(), &selectors), steps_of(&large, &State::new(), &selectors));
+            if many > few.saturating_mul(12) {
+                eprintln!("{text}: {few}, then {many}");
+                panic!("it grows with more than the tree")
+            }
+        }
+    }
+}
+
+#[test]
+#[partial]
+fn work_grows_with_the_selector_and_no_more() {
+    let chain = |depth: usize| -> Tree { tree(repeated(repeated("", "<a>", depth, "").as_str(), "</a>", depth, "").as_str()) };
+    let deep = chain(250);
+    for (one, last) in [("* ", "*"), ("* > ", "*"), (":is(* *) ", "*"), (":not(q *) ", "*"), (":has(q) ", "*"), ("*:nth-child(1 of *) ", "*")] {
+        let few = steps_of(&deep, &State::new(), &read(repeated("q ", one, 10, last).as_str()));
+        let many = steps_of(&deep, &State::new(), &read(repeated("q ", one, 100, last).as_str()));
+        if many > few.saturating_mul(12) {
+            eprintln!("{one}: {few}, then {many}");
+            panic!("it grows with more than the selector")
+        }
+    }
+    let text = repeated("x", ", x", 5_000, "");
+    assert!(steps_of(&chain(100), &State::new(), &read(text.as_str())) < 5_000 * 100 * 10);
+}
+
+#[test]
+#[partial]
+fn siblings_far_apart_are_found() {
+    let t = tree(repeated("<div><i id=first></i>", "<p></p>", 6_000, "<p id=last></p></div>").as_str());
+    let last = by_id(&t.dom, t.document, "last");
+    assert!(Finder::new(&read("#first ~ p"), &t.dom).matches(last) == Ok(true));
+    assert!(Finder::new(&read(":not(#first ~ p)"), &t.dom).matches(last) == Ok(false));
+    assert!(Finder::new(&read("#first ~ p"), &t.dom).all(t.document).ok().unwrap().len() == 6_001);
+}
+
+#[test]
+#[partial]
+fn a_state_with_many_controls_is_looked_up() {
+    let markup = |count: usize| -> Tree { tree(repeated("<div>", "<input type=checkbox/>", count, "</div>").as_str()) };
+    for count in [100usize, 30_000] {
+        let t = markup(count);
+        let mut state = State::new();
+        let elements = t.dom.descendant_elements(t.document).ok().unwrap();
+        for &element in elements.iter().rev() {
+            state.set_checked(element, element % 2 == 0);
+            state.set_value_rtl(element, true);
+        }
+        let selectors = read(":checked");
+        let mut finder = Finder::new(&selectors, &t.dom).with_state(&state);
+        assert!(finder.all(t.document).ok().unwrap().len() == count / 2);
+        assert!(finder.steps() < (count as u64 + 1) * 10);
+    }
+}

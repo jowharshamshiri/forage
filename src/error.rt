@@ -1,0 +1,119 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What can be wrong with a selector, and with a search.
+
+use nest::node::Exception;
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// What is wrong with a selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectorErrorKind {
+    /// A selector was wanted, and there is nothing: an empty text, or nothing beside a comma or behind a combinator.
+    Empty,
+    /// Something that no selector has at this place.
+    Unexpected,
+    /// The name of no pseudo-class that is known, or of one that is used without its argument or with one too many.
+    UnknownPseudoClass,
+    /// The name of no pseudo-element that is known.
+    UnknownPseudoElement,
+    /// A pseudo-element with something behind it, or within an argument.
+    MisplacedPseudoElement,
+    /// A namespace prefix that was not declared.
+    UndeclaredPrefix,
+    /// What stands in `[]` is no attribute selector.
+    BadAttribute,
+    /// The argument of a pseudo-class is not of its kind.
+    BadArgument,
+    /// `:has()` within `:has()`.
+    NestedHas,
+    /// More than `MAX_NESTING` lists in each other.
+    TooDeep,
+    /// The text is longer than `snip::MAX_LENGTH`.
+    TooLong,
+}
+
+/// Something that is wrong with a selector, and where. It holds nothing of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectorError {
+    kind: SelectorErrorKind,
+    at: usize,
+}
+
+impl SelectorError {
+    pub(crate) fn new(kind: SelectorErrorKind, at: usize) -> SelectorError {
+        SelectorError { kind, at }
+    }
+
+    pub fn kind(self) -> SelectorErrorKind {
+        self.kind
+    }
+
+    /// The byte of the text where it is.
+    pub fn at(self) -> usize {
+        self.at
+    }
+}
+
+impl Display for SelectorError {
+    // It writes some text, whatever the error, so writing it into a string never fails.
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(selector_text(*self))
+    }
+}
+
+fn selector_text(error: SelectorError) -> &'static str {
+    match error.kind {
+        SelectorErrorKind::Empty => "there is no selector here",
+        SelectorErrorKind::Unexpected => "this cannot stand here in a selector",
+        SelectorErrorKind::UnknownPseudoClass => "an unknown pseudo-class",
+        SelectorErrorKind::UnknownPseudoElement => "an unknown pseudo-element",
+        SelectorErrorKind::MisplacedPseudoElement => "a pseudo-element that is not the end of a whole selector",
+        SelectorErrorKind::UndeclaredPrefix => "a namespace prefix that is not declared",
+        SelectorErrorKind::BadAttribute => "not an attribute selector",
+        SelectorErrorKind::BadArgument => "not an argument for this pseudo-class",
+        SelectorErrorKind::NestedHas => ":has() within :has()",
+        SelectorErrorKind::TooDeep => "too many selector lists in each other",
+        SelectorErrorKind::TooLong => "a text that is too long",
+    }
+}
+
+impl Error for SelectorError {}
+
+/// Why a search has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindError {
+    /// The tree refuses the node: `Stale` for a number that names none, `InvalidState` for one that is no element where one is needed.
+    Tree(Exception),
+    /// The search took more steps than it may. Every later call of that `Finder` says so too.
+    TooMuchWork,
+}
+
+impl From<Exception> for FindError {
+    fn from(exception: Exception) -> FindError {
+        FindError::Tree(exception)
+    }
+}
+
+impl Display for FindError {
+    // It writes some text, whatever the error, so writing it into a string never fails.
+    ghost shows = { λ _. Some specs.any_text };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(find_text(*self))
+    }
+}
+
+fn find_text(error: FindError) -> &'static str {
+    match error {
+        FindError::Tree(Exception::Stale) => "the number names no node",
+        FindError::Tree(Exception::InvalidState) => "the node is no element",
+        FindError::Tree(_) => "the tree cannot be read",
+        FindError::TooMuchWork => "the search takes more steps than it may",
+    }
+}
+
+impl Error for FindError {}

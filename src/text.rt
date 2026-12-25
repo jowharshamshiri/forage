@@ -1,0 +1,93 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Texts in UTF-16, as the tree has them.
+
+use nest::name::{DomString, is_ascii_whitespace, lower_unit};
+use std::vec::Vec;
+
+pub(crate) fn units(text: &str) -> DomString {
+    let mut out: DomString = Vec::new();
+    for c in text.chars() {
+        let code = c as u32;
+        if code < 0x1_0000 {
+            out.push(code as u16);
+        } else {
+            let rest = code - 0x1_0000;
+            out.push((0xD800 + ((rest >> 10) & 0x3FF)) as u16);
+            out.push((0xDC00 + (rest & 0x3FF)) as u16);
+        }
+    }
+    out
+}
+
+/// Whether two texts are the same, ASCII letters in either case if `any_case`.
+pub(crate) fn is_same(a: &[u16], b: &[u16], any_case: bool) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if x != y && !(any_case && lower_unit(x) == lower_unit(y)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `actual` is `written` with small letters for ASCII capitals.
+pub(crate) fn is_lower_of(actual: &[u16], written: &[u16]) -> bool {
+    if actual.len() != written.len() {
+        return false;
+    }
+    for (&x, &y) in actual.iter().zip(written.iter()) {
+        if x != lower_unit(y) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn has_space(text: &[u16]) -> bool {
+    for &unit in text {
+        if is_ascii_whitespace(unit) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether one of the words of `list`, which white space parts, is `word`.
+pub(crate) fn has_word(list: &[u16], word: &[u16], any_case: bool) -> bool {
+    let mut start: usize = 0;
+    for at in 0..list.len().saturating_add(1) {
+        let is_end = match list.get(at) {
+            Some(&unit) => is_ascii_whitespace(unit),
+            None => true,
+        };
+        if is_end {
+            if start < at && is_part(list, start, at, word, any_case) {
+                return true;
+            }
+            start = at.saturating_add(1);
+        }
+    }
+    false
+}
+
+/// Whether `text[start..end]` is there and is `part`.
+pub(crate) fn is_part(text: &[u16], start: usize, end: usize, part: &[u16], any_case: bool) -> bool {
+    match text.get(start..end) {
+        Some(found) => is_same(found, part, any_case),
+        None => false,
+    }
+}
+
+pub(crate) fn contains(text: &[u16], part: &[u16], any_case: bool) -> bool {
+    let Some(last) = text.len().checked_sub(part.len()) else { return false };
+    for start in 0..last.saturating_add(1) {
+        if is_part(text, start, start.saturating_add(part.len()), part, any_case) {
+            return true;
+        }
+    }
+    false
+}

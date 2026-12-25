@@ -1,0 +1,157 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Makes trees of the pages' markup, which is well-formed but for quotes.
+
+use nest::name::{DomString, Namespace};
+use nest::node::{Attribute, Dom, NodeId};
+
+/// Whether a page is read as HTML, where names have small letters, or as XHTML.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Style {
+    Html,
+    Xhtml,
+}
+
+impl Style {
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Html => "html",
+            Style::Xhtml => "xhtml",
+        }
+    }
+}
+
+pub fn units(text: &str) -> DomString {
+    text.encode_utf16().collect()
+}
+
+/// The document of a page.
+pub fn build(dom: &mut Dom, markup: &str, style: Style) -> NodeId {
+    let document = dom.create_document(style == Style::Html, if style == Style::Html { b"text/html" } else { b"application/xhtml+xml" }).expect("a document");
+    let mut open = vec![document];
+    let mut rest = markup;
+    while !rest.is_empty() {
+        let here = *open.last().expect("an open node");
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            let end = comment.find("-->").expect("the end of a comment");
+            let node = dom.create_comment(document, units(&comment[..end])).expect("a comment");
+            dom.append_child(node, here).expect("a comment in its place");
+            rest = &comment[end + 3..];
+        } else if rest.starts_with("<!") {
+            rest = &rest[rest.find('>').expect("the end of a doctype") + 1..];
+        } else if rest.starts_with("</") {
+            // One page closes an element too many.
+            if open.len() > 2 {
+                open.pop();
+            }
+            rest = &rest[rest.find('>').expect("the end of a tag") + 1..];
+        } else if rest.starts_with('<') {
+            let end = rest.find('>').expect("the end of a tag");
+            let is_empty = rest[..end].ends_with('/');
+            let element = start(dom, document, rest[1..end].trim_end_matches('/'), style);
+            dom.append_child(element, here).expect("an element in its place");
+            if !is_empty {
+                open.push(element);
+            }
+            rest = &rest[end + 1..];
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            // A document has no text beside its element.
+            if here != document {
+                let node = dom.create_text(document, units(&characters(&rest[..end]))).expect("a text");
+                dom.append_child(node, here).expect("a text in its place");
+            }
+            rest = &rest[end..];
+        }
+    }
+    document
+}
+
+/// A text with its references to U+00E9 read, the only ones there.
+fn characters(text: &str) -> String {
+    text.replace("&#xE9;", "\u{E9}")
+}
+
+fn start(dom: &mut Dom, document: NodeId, tag: &str, style: Style) -> NodeId {
+    let cased = |name: &str| if style == Style::Html { name.to_ascii_lowercase() } else { name.to_string() };
+    let end = tag.find(|c: char| c.is_whitespace()).unwrap_or(tag.len());
+    let element = dom.create_element(document, Namespace::Html, None, units(&cased(&tag[..end]))).expect("an element");
+    let mut rest = tag[end..].trim_start();
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(rest.len());
+        let name = cased(&rest[..end]);
+        rest = &rest[end..];
+        let mut value = "";
+        if let Some(given) = rest.strip_prefix('=') {
+            if let Some(quoted) = given.strip_prefix('"') {
+                let end = quoted.find('"').expect("a second quote");
+                value = &quoted[..end];
+                rest = &quoted[end + 1..];
+            } else {
+                let end = given.find(|c: char| c.is_whitespace()).unwrap_or(given.len());
+                value = &given[..end];
+                rest = &given[end..];
+            }
+        }
+        if name != "xmlns" {
+            dom.append_attribute(element, Attribute::new(Namespace::None, None, units(&name), units(&characters(value)))).expect("an attribute");
+        }
+        rest = rest.trim_start();
+    }
+    element
+}
+
+pub fn by_id(dom: &Dom, root: NodeId, id: &str) -> NodeId {
+    dom.get_element_by_id(root, &units(id)).expect("an answer").expect(id)
+}
+
+pub fn ids_of(dom: &Dom, elements: &[NodeId]) -> Vec<String> {
+    elements.iter().map(|&element| {
+        let id = dom.attribute_value(element, b"id").expect("an element").unwrap_or_default();
+        String::from_utf16_lossy(&id)
+    }).collect()
+}
+
+/// Adds what the page's script adds, and gives the node to look below: `place` is as the lists name it.
+pub fn special(dom: &mut Dom, document: NodeId, place: &str) -> NodeId {
+    let root = by_id(dom, document, "root");
+    let html = |dom: &mut Dom, name: &str| dom.create_element(document, Namespace::Html, None, units(name)).expect("an element");
+    let set = |dom: &mut Dom, element: NodeId, id: &str| dom.set_attribute(element, &units("id"), units(id)).expect("an id");
+    for name in ["null", "undefined"] {
+        let element = html(dom, name);
+        dom.append_child(element, root).expect("in its place");
+    }
+    for kind in ["any-namespace", "no-namespace"] {
+        let outer = html(dom, "div");
+        set(dom, outer, kind);
+        let spaces = [Namespace::Html, Namespace::Html, Namespace::None, Namespace::Other(units("http://www.example.org/ns"))];
+        for (at, space) in spaces.into_iter().enumerate() {
+            let inner = dom.create_element(document, space, None, units("div")).expect("an element");
+            set(dom, inner, &format!("{kind}-div{}", at + 1));
+            dom.append_child(inner, outer).expect("in its place");
+        }
+        dom.append_child(outer, root).expect("in its place");
+    }
+    let title = by_id(dom, document, "attr-presence-i1");
+    dom.set_attribute_ns(title, Some(&units("http://www.example.org/ns")), &units("title"), Vec::new()).expect("a title");
+    match place {
+        "document" => document,
+        "element" => {
+            // What is outside of the element is not to be found.
+            let copy = dom.clone_node(root, None, true).expect("a copy");
+            let body = by_id(dom, document, "body");
+            dom.append_child(copy, body).expect("in its place");
+            root
+        }
+        _ => {
+            let copy = dom.clone_node(root, None, true).expect("a copy");
+            if place == "detached" {
+                return copy;
+            }
+            let fragment = dom.create_fragment(document).expect("a fragment");
+            dom.append_child(copy, fragment).expect("in its place");
+            fragment
+        }
+    }
+}

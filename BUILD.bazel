@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "forage",
+    deps = [
+        "@nest//:nest",
+        "@rattle//library/std",
+        "@snip//:snip",
+        "@unicoil//:unicoil",
+    ],
+)
+
+rattle_test(
+    name = "forage_test",
+    crate = ":forage",
+)

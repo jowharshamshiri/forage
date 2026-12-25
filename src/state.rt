@@ -1,0 +1,98 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the tree does not record about its elements.
+
+use nest::node::NodeId;
+use std::collections::BTreeMap;
+
+/// What only the program knows of the elements: where the pointer and the focus are, and what a user or a script did with the controls.
+/// `State::new()` has nothing of it: then no element has the pointer or the focus, and attributes tell the rest.
+#[derive(Clone, PartialEq, Drop)]
+pub struct State {
+    hover: Option<NodeId>,
+    active: Option<NodeId>,
+    focus: Option<NodeId>,
+    is_focus_shown: bool,
+    target: Option<NodeId>,
+    checked: BTreeMap<NodeId, bool>,
+    rtl_values: BTreeMap<NodeId, bool>,
+}
+
+impl State {
+    pub fn new() -> State {
+        State { hover: None, active: None, focus: None, is_focus_shown: false, target: None, checked: BTreeMap::new(), rtl_values: BTreeMap::new() }
+    }
+
+    /// The innermost element under the pointer. `:hover` matches it and its ancestors.
+    pub fn with_hover(mut self, element: NodeId) -> State {
+        self.hover = Some(element);
+        self
+    }
+
+    /// The innermost element that is being pressed. `:active` matches it and its ancestors.
+    pub fn with_active(mut self, element: NodeId) -> State {
+        self.active = Some(element);
+        self
+    }
+
+    /// The element with the focus, and whether that is to be shown: `:focus` matches it, `:focus-visible` if it is shown, and
+    /// `:focus-within` matches it and its ancestors.
+    pub fn with_focus(mut self, element: NodeId, is_shown: bool) -> State {
+        self.focus = Some(element);
+        self.is_focus_shown = is_shown;
+        self
+    }
+
+    /// The element that the document's address names, for `:target`.
+    pub fn with_target(mut self, element: NodeId) -> State {
+        self.target = Some(element);
+        self
+    }
+
+    /// Whether a check box, a radio button or an `option` is checked, whatever its attribute says.
+    pub fn set_checked(&mut self, element: NodeId, is_checked: bool) {
+        self.checked.insert(element, is_checked);
+    }
+
+    /// Whether the value that a control has now reads from right to left, for `:dir()` where the control's `dir` is `auto`. Without it the value
+    /// is what the tree says.
+    pub fn set_value_rtl(&mut self, element: NodeId, is_rtl: bool) {
+        self.rtl_values.insert(element, is_rtl);
+    }
+
+    pub fn hover(&self) -> Option<NodeId> {
+        self.hover
+    }
+
+    pub fn active(&self) -> Option<NodeId> {
+        self.active
+    }
+
+    pub fn focus(&self) -> Option<NodeId> {
+        self.focus
+    }
+
+    pub fn is_focus_shown(&self) -> bool {
+        self.is_focus_shown
+    }
+
+    pub fn target(&self) -> Option<NodeId> {
+        self.target
+    }
+
+    /// What `set_checked` said of the element, if anything.
+    pub fn checked(&self, element: NodeId) -> Option<bool> {
+        self.checked.get(&element).copied()
+    }
+
+    /// What `set_value_rtl` said of the element, if anything.
+    pub fn value_rtl(&self, element: NodeId) -> Option<bool> {
+        self.rtl_values.get(&element).copied()
+    }
+
+    /// Whether two states say the same of the controls and of the target, whatever they say of the pointer and the focus.
+    pub fn has_same_controls(&self, other: &State) -> bool {
+        self.target == other.target && self.checked == other.checked && self.rtl_values == other.rtl_values
+    }
+}

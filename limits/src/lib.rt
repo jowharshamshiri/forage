@@ -1,0 +1,138 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`) and that it ends, and calls all of forage. Its proof
+//! fails if forage does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use forage::{
+    Combinator, FindError, Finder, MAX_NESTING, MAX_STEPS, Namespaces, Part, PartKind, PseudoElement, Selector, SelectorError, Selectors, Specificity, State,
+    is_disabled, is_rtl,
+};
+use nest::node::{Dom, Exception, NodeId};
+use snip::{Css, Item};
+
+/// The elements below a node that a text selects, or why not.
+pub fn select(dom: &Dom, root: NodeId, text: &str) -> Result<Vec<NodeId>, String> {
+    let selectors = match Selectors::parse(text) {
+        Ok(selectors) => selectors,
+        Err(error) => return Err(said(error)),
+    };
+    match Finder::new(&selectors, dom).all(root) {
+        Ok(found) => Ok(found),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// An error with its place.
+pub fn said(error: SelectorError) -> String {
+    let mut out = error.at().to_string();
+    out.push_str(": ");
+    out.push_str(error.to_string().as_str());
+    let _ = error.kind();
+    out
+}
+
+/// The heaviest selector of each rule of a sheet that matches an element, or the element's `::before`.
+pub fn weights(dom: &Dom, state: &State, element: NodeId, sheet: &str, before: bool) -> Vec<Specificity> {
+    let mut out: Vec<Specificity> = Vec::new();
+    let Ok(css) = Css::new(sheet) else { return out };
+    let namespaces = Namespaces::new().with_default("http://www.w3.org/1999/xhtml").with("svg", "http://www.w3.org/2000/svg");
+    let wanted = if before { Some(PseudoElement::Before) } else { None };
+    for item in css.rules() {
+        let Item::Rule(rule) = item else { continue };
+        let (start, end) = rule.prelude().indices();
+        let Ok(selectors) = Selectors::from_css(&css, start, end, &namespaces) else { continue };
+        let mut finder = Finder::new(&selectors, dom).with_state(state).with_max_steps(MAX_STEPS / 2);
+        let mut best: Option<Specificity> = None;
+        let mut index: usize = 0;
+        for one in selectors.iter() {
+            if one.pseudo_element() == wanted && finder.matches_one(index, element) == Ok(true) {
+                let weight = one.specificity();
+                best = match best {
+                    Some(known) if weight <= known => Some(known),
+                    _ => Some(weight),
+                };
+            }
+            index = index.saturating_add(1);
+        }
+        if let Some(weight) = best {
+            out.push(weight);
+        }
+    }
+    out
+}
+
+/// How many ids, classes and names a selector names, not going into its arguments, and whether a part of it matches an element.
+pub fn count(dom: &Dom, element: NodeId, selectors: &Selectors) -> (usize, bool) {
+    let mut names: usize = 0;
+    let mut is_match = false;
+    let mut finder = Finder::new(selectors, dom).with_scope(element);
+    for index in 0..selectors.len() {
+        let Some(one) = selectors.get(index) else { break };
+        for compound in one.compounds() {
+            if compound.combinator() == Combinator::Child {
+                names = names.saturating_add(1);
+            }
+            for part in compound.parts() {
+                names = names.saturating_add(named(part));
+                is_match = is_match || finder.matches_part(part, element) == Ok(true);
+            }
+        }
+    }
+    (names, is_match)
+}
+
+fn named(part: Part<'_>) -> usize {
+    match part.kind() {
+        PartKind::Id(name) | PartKind::Class(name) | PartKind::Type(name) => name.len(),
+        PartKind::Selectors { list, .. } => heavy(list.selectors()),
+        _ => 0,
+    }
+}
+
+fn heavy(selectors: Vec<Selector<'_>>) -> usize {
+    let mut most: u32 = 0;
+    for one in selectors {
+        let weight = one.specificity();
+        most = most.max(weight.ids()).max(weight.classes()).max(weight.types());
+    }
+    most as usize
+}
+
+/// The nearest element around one that a list selects, with the first below that, and how much work it was.
+pub fn around(dom: &Dom, selectors: &Selectors, element: NodeId) -> Result<(Option<NodeId>, u64), FindError> {
+    let mut finder = Finder::new(selectors, dom);
+    if finder.matches(element)? || selectors.has_forgiven() {
+        return Ok((Some(element), finder.steps()));
+    }
+    let found = match finder.closest(element)? {
+        Some(outer) => finder.first(outer)?,
+        None => None,
+    };
+    Ok((found, finder.steps()))
+}
+
+/// Another state, in which an element has everything.
+pub fn all_of(dom: &Dom, state: &State, element: NodeId) -> Result<State, Exception> {
+    let mut out = State::new().with_hover(element).with_active(element).with_focus(element, state.is_focus_shown()).with_target(element);
+    out.set_checked(element, state.checked(element) != Some(true) && is_disabled(dom, element)?);
+    out.set_value_rtl(element, state.value_rtl(element) != Some(true) && is_rtl(dom, state, element)?);
+    if out.has_same_controls(state) && out.hover() == state.hover() && out.active() == state.active() && out.focus() == state.focus() && out.target() == state.target() {
+        return Ok(state.clone());
+    }
+    Ok(out)
+}
+
+/// The selectors of a list as they are written, if they are not in each other as deep as they may be.
+pub fn tidy(text: &str) -> Option<String> {
+    if text.len() < MAX_NESTING {
+        return None;
+    }
+    match Selectors::parse_with(text, &Namespaces::new()) {
+        Ok(selectors) => Some(selectors.to_string()),
+        Err(_) => None,
+    }
+}

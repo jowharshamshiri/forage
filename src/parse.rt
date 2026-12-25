@@ -1,0 +1,811 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads selectors. An argument that is a list of selectors is not read where it stands but put at the end of the lists to read, so nothing
+//! calls itself. What is wrong in it is then carried back to the selector that it is in.
+
+use crate::namespaces::Namespaces;
+use crate::selector::{
+    AttributeTest, Combinator, ComplexData, CompoundData, ListData, ListKind, Needs, NthKind, PseudoClass, PseudoElement, Role, Selectors, Shown, Simple,
+    Space, Specificity, Word,
+};
+use crate::text::units;
+use crate::{SelectorError, SelectorErrorKind};
+use nest::name::Namespace;
+use snip::{Css, Kind, Token, Values, nth};
+use std::vec::Vec;
+
+/// How many lists of selectors may be in each other, not counting the outermost.
+pub const MAX_NESTING: usize = 32;
+
+/// A list that is still to be read.
+#[derive(Clone, Copy)]
+struct Job<'c> {
+    values: Values<'c>,
+    role: Role,
+    depth: usize,
+    is_in_has: bool,
+    /// The selector and the compound that it is within.
+    complex: usize,
+    compound: usize,
+}
+
+#[derive(Drop)]
+struct Reader<'c> {
+    css: &'c Css,
+    namespaces: &'c Namespaces,
+    jobs: Vec<Job<'c>>,
+    /// For each selector, what is read as it and what is wrong with it.
+    items: Vec<Values<'c>>,
+    errors: Vec<Option<SelectorError>>,
+    out: Selectors,
+}
+
+pub(crate) fn text(text: &str, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
+    match Css::new(text) {
+        Ok(css) => tokens(&css, 0, css.len(), namespaces),
+        Err(_) => Err(SelectorError::new(SelectorErrorKind::TooLong, 0)),
+    }
+}
+
+pub(crate) fn tokens(css: &Css, start: usize, end: usize, namespaces: &Namespaces) -> Result<Selectors, SelectorError> {
+    let out = Selectors { lists: Vec::new(), complexes: Vec::new(), compounds: Vec::new(), simples: Vec::new(), has_forgiven: false, has_scope: false };
+    let mut reader = Reader { css, namespaces, jobs: Vec::new(), items: Vec::new(), errors: Vec::new(), out };
+    let values = css.between(start, end);
+    reader.jobs.push(Job { values, role: Role::Whole, depth: 0, is_in_has: false, complex: usize::MAX, compound: usize::MAX });
+    // Each list but the first is the argument of a function, which is a token.
+    for index in 0..css.len().saturating_add(1) {
+        let Some(&job) = reader.jobs.get(index) else { break };
+        reader.list(job);
+    }
+    if let Some(error) = reader.carry_back() {
+        return Err(error);
+    }
+    reader.finish();
+    Ok(reader.out)
+}
+
+fn error_at(kind: SelectorErrorKind, token: Token<'_>) -> SelectorError {
+    SelectorError::new(kind, token.start())
+}
+
+/// The component values of a part, one after another.
+fn parts_of<'c>(values: Values<'c>) -> Vec<Token<'c>> {
+    let mut out: Vec<Token<'c>> = Vec::new();
+    for token in values.iter() {
+        out.push(token);
+    }
+    out
+}
+
+fn kind_at(tokens: &[Token<'_>], at: usize) -> Option<Kind> {
+    match tokens.get(at) {
+        Some(token) => Some(token.kind()),
+        None => None,
+    }
+}
+
+fn is_delim_at(tokens: &[Token<'_>], at: usize, c: char) -> bool {
+    match tokens.get(at) {
+        Some(token) => token.is_delim(c),
+        None => false,
+    }
+}
+
+/// Whether a local name is at `at`: an identifier or `*`.
+fn is_name_at(tokens: &[Token<'_>], at: usize) -> bool {
+    kind_at(tokens, at) == Some(Kind::Ident) || is_delim_at(tokens, at, '*')
+}
+
+fn word(token: Token<'_>) -> Word {
+    let text = token.value().into_owned();
+    let units = units(text.as_str());
+    Word { text, units }
+}
+
+fn combinator_of(token: Token<'_>) -> Option<Combinator> {
+    if token.is_delim('>') {
+        Some(Combinator::Child)
+    } else if token.is_delim('+') {
+        Some(Combinator::NextSibling)
+    } else if token.is_delim('~') {
+        Some(Combinator::SubsequentSibling)
+    } else {
+        None
+    }
+}
+
+/// The first of two errors in the order of the text.
+fn first_of(a: Option<SelectorError>, b: Option<SelectorError>) -> Option<SelectorError> {
+    match (a, b) {
+        (Some(x), Some(y)) => if y.at() < x.at() { Some(y) } else { Some(x) },
+        (Some(x), None) => Some(x),
+        (None, other) => other,
+    }
+}
+
+fn is_forgiving(role: Role) -> bool {
+    matches!(role, Role::Of(ListKind::Is | ListKind::Where))
+}
+
+/// Whether the default namespace leaves the last compound of such a list's selectors alone.
+fn is_of_any_namespace(role: Role) -> bool {
+    matches!(role, Role::Of(ListKind::Is | ListKind::Where | ListKind::Not))
+}
+
+impl<'c> Reader<'c> {
+    fn list(&mut self, job: Job<'c>) {
+        let start = self.out.complexes.len();
+        // Nothing at all is an empty list where that is forgiven, and one empty selector elsewhere.
+        if is_forgiving(job.role) && job.values.trimmed().is_empty() {
+            self.out.has_forgiven = true;
+        } else {
+            for item in job.values.split_commas() {
+                let item = item.trimmed();
+                let first = self.out.compounds.len();
+                let complex = self.out.complexes.len();
+                let error = self.complex(item, job, complex).err();
+                let end = self.out.compounds.len();
+                self.items.push(item);
+                self.errors.push(error);
+                self.out.complexes.push(ComplexData {
+                    start: first,
+                    end,
+                    forgiven: None,
+                    weight: Specificity::ZERO,
+                    pseudo_element: None,
+                    lists: Vec::new(),
+                    needs: Needs { siblings: false, below: 0, later: false, all: false },
+                });
+            }
+        }
+        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, place: 0 });
+    }
+
+    /// Reads one selector: its compounds go to the end of the compounds.
+    fn complex(&mut self, item: Values<'c>, job: Job<'c>, complex: usize) -> Result<(), SelectorError> {
+        let tokens = parts_of(item);
+        let first = self.out.compounds.len();
+        let is_relative = job.role == Role::Of(ListKind::Has);
+        let mut combinator = Combinator::Descendant;
+        // Whether a combinator still waits for its compound, whether a compound is open, and whether it ended in a pseudo-element.
+        let mut is_waiting = false;
+        let mut is_open = false;
+        let mut is_closed = false;
+        let mut next: usize = 0;
+        for at in 0..tokens.len() {
+            if at < next {
+                continue;
+            }
+            let Some(&token) = tokens.get(at) else { break };
+            if token.kind() == Kind::Whitespace {
+                is_open = false;
+                continue;
+            }
+            if let Some(found) = combinator_of(token) {
+                if is_closed {
+                    return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
+                }
+                if is_waiting || (self.out.compounds.len() == first && !is_relative) {
+                    return Err(error_at(SelectorErrorKind::Unexpected, token));
+                }
+                combinator = found;
+                is_waiting = true;
+                is_open = false;
+                continue;
+            }
+            if is_closed {
+                return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
+            }
+            let begins = !is_open;
+            if begins {
+                let start = self.out.simples.len();
+                self.out.compounds.push(CompoundData { combinator, start, end: start, default: None });
+                combinator = Combinator::Descendant;
+                is_waiting = false;
+                is_open = true;
+            }
+            let compound = self.out.compounds.len().saturating_sub(1);
+            let (simple, after) = self.simple(tokens.as_slice(), at, begins, job, complex, compound)?;
+            if let Simple::PseudoElement(_) = &simple {
+                is_closed = true;
+            }
+            self.out.simples.push(simple);
+            let end = self.out.simples.len();
+            if let Some(data) = self.out.compounds.last_mut() {
+                data.end = end;
+            }
+            next = after;
+        }
+        if is_waiting || self.out.compounds.len() == first {
+            return Err(SelectorError::new(SelectorErrorKind::Empty, item.range().1));
+        }
+        self.set_defaults(first, job.role);
+        Ok(())
+    }
+
+    /// Where a default namespace holds: for each compound that names no type, but the last one within `:is()`, `:where()` and `:not()`.
+    fn set_defaults(&mut self, first: usize, role: Role) {
+        let Some(namespace) = self.namespaces.default_one() else { return };
+        let end = self.out.compounds.len();
+        for index in first..end {
+            let is_exempt = is_of_any_namespace(role) && index == end - 1;
+            let Some(compound) = self.out.compounds.get_mut(index) else { break };
+            match self.out.simples.get_mut(compound.start) {
+                Some(Simple::Type { is_implied, .. }) => {
+                    // Without its `*` this compound would match in any namespace.
+                    if is_exempt {
+                        *is_implied = false;
+                    }
+                }
+                _ => {
+                    if !is_exempt {
+                        compound.default = Some(namespace.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads the simple selector at `at`, and gives the place behind it. `begins` says that it is the first of its compound.
+    fn simple(&mut self, tokens: &[Token<'c>], at: usize, begins: bool, job: Job<'c>, complex: usize, compound: usize) -> Result<(Simple, usize), SelectorError> {
+        let Some(&token) = tokens.get(at) else { return Err(SelectorError::new(SelectorErrorKind::Empty, 0)) };
+        let one = at.saturating_add(1);
+        match token.kind() {
+            Kind::Hash if token.is_id() => Ok((Simple::Id(word(token)), one)),
+            Kind::OpenSquare => Ok((self.attribute(token)?, one)),
+            Kind::Colon => self.pseudo(tokens, at, job, complex, compound),
+            _ => {
+                if token.is_delim('.') {
+                    return match tokens.get(one) {
+                        Some(&name) if name.kind() == Kind::Ident => Ok((Simple::Class(word(name)), at.saturating_add(2))),
+                        _ => Err(error_at(SelectorErrorKind::Unexpected, token)),
+                    };
+                }
+                if begins && (is_name_at(tokens, at) || token.is_delim('|')) {
+                    return self.type_name(tokens, at, token);
+                }
+                Err(error_at(SelectorErrorKind::Unexpected, token))
+            }
+        }
+    }
+
+    /// The prefix at `at`, if one is there with a name behind it, and the place of that name.
+    fn prefix(&self, tokens: &[Token<'c>], at: usize) -> Result<Option<(Space, Shown, usize)>, SelectorError> {
+        let one = at.saturating_add(1);
+        let two = at.saturating_add(2);
+        if is_delim_at(tokens, at, '|') && is_name_at(tokens, one) {
+            return Ok(Some((Space::Of(Namespace::None), Shown::Empty, one)));
+        }
+        // `a|b`, but not `a|=b`.
+        if !(is_name_at(tokens, at) && is_delim_at(tokens, one, '|') && is_name_at(tokens, two)) {
+            return Ok(None);
+        }
+        let Some(&token) = tokens.get(at) else { return Ok(None) };
+        if token.is_delim('*') {
+            return Ok(Some((Space::Any, Shown::Any, two)));
+        }
+        let name = token.value();
+        match self.namespaces.find(name.as_ref()) {
+            Some(namespace) => Ok(Some((Space::Of(namespace.clone()), Shown::Prefix(name.as_ref().to_string()), two))),
+            None => Err(error_at(SelectorErrorKind::UndeclaredPrefix, token)),
+        }
+    }
+
+    fn type_name(&self, tokens: &[Token<'c>], at: usize, first: Token<'c>) -> Result<(Simple, usize), SelectorError> {
+        let default = self.namespaces.default_one();
+        let (space, shown, place) = match self.prefix(tokens, at)? {
+            Some((space, shown, place)) => {
+                // A prefix that says what holds without one is not written.
+                let is_default = match (&space, default) {
+                    (Space::Any, None) => true,
+                    (Space::Of(namespace), Some(default)) => namespace == default,
+                    _ => false,
+                };
+                (space, if is_default { Shown::No } else { shown }, place)
+            }
+            None => {
+                let space = match default {
+                    Some(namespace) => Space::Of(namespace.clone()),
+                    None => Space::Any,
+                };
+                (space, Shown::No, at)
+            }
+        };
+        let Some(&token) = tokens.get(place) else { return Err(error_at(SelectorErrorKind::Unexpected, first)) };
+        let after = place.saturating_add(1);
+        let is_plain = matches!(&shown, Shown::No);
+        if token.kind() == Kind::Ident {
+            Ok((Simple::Type { space, shown, name: Some(word(token)), is_implied: false }, after))
+        } else if token.is_delim('*') {
+            Ok((Simple::Type { space, shown, name: None, is_implied: is_plain }, after))
+        } else {
+            Err(error_at(SelectorErrorKind::Unexpected, token))
+        }
+    }
+
+    /// What is in the `[]` that `open` opens.
+    fn attribute(&self, open: Token<'c>) -> Result<Simple, SelectorError> {
+        let bad = error_at(SelectorErrorKind::BadAttribute, open);
+        let Some(block) = open.block() else { return Err(bad) };
+        let mut tokens: Vec<Token<'c>> = Vec::new();
+        let mut spaces: Vec<bool> = Vec::new();
+        let mut is_after_space = false;
+        for token in block.trimmed().iter() {
+            if token.kind() == Kind::Whitespace {
+                is_after_space = true;
+            } else {
+                tokens.push(token);
+                spaces.push(is_after_space);
+                is_after_space = false;
+            }
+        }
+        // A prefix, its bar and its name stand together, and so do the two characters of a sign.
+        let is_joined = |at: usize| -> bool { spaces.get(at) == Some(&false) };
+        let tokens = tokens.as_slice();
+        let has_prefix = if is_delim_at(tokens, 0, '|') { is_joined(1) } else { is_joined(1) && is_joined(2) };
+        let (space, shown, place) = match if has_prefix { self.prefix(tokens, 0)? } else { None } {
+            Some(found) => found,
+            None => (Space::Of(Namespace::None), Shown::No, 0),
+        };
+        let shown = if matches!(&space, Space::Of(Namespace::None)) { Shown::No } else { shown };
+        let name = match tokens.get(place) {
+            Some(&token) if token.kind() == Kind::Ident => word(token),
+            _ => return Err(bad),
+        };
+        let sign = place.saturating_add(1);
+        let Some(&first) = tokens.get(sign) else {
+            let value = Word { text: String::new(), units: Vec::new() };
+            return Ok(Simple::Attribute { space, shown, name, test: AttributeTest::Exists, value, any_case: None });
+        };
+        let (test, place) = if first.is_delim('=') {
+            (AttributeTest::Equals, place.saturating_add(2))
+        } else {
+            let test = if first.is_delim('~') {
+                AttributeTest::Includes
+            } else if first.is_delim('|') {
+                AttributeTest::DashMatch
+            } else if first.is_delim('^') {
+                AttributeTest::Prefix
+            } else if first.is_delim('$') {
+                AttributeTest::Suffix
+            } else if first.is_delim('*') {
+                AttributeTest::Substring
+            } else {
+                return Err(bad);
+            };
+            let equals = place.saturating_add(2);
+            if !is_delim_at(tokens, equals, '=') || !is_joined(equals) {
+                return Err(bad);
+            }
+            (test, place.saturating_add(3))
+        };
+        let value = match tokens.get(place) {
+            Some(&token) if token.kind() == Kind::Ident || token.kind() == Kind::String => word(token),
+            _ => return Err(bad),
+        };
+        let any_case = match tokens.get(place.saturating_add(1)) {
+            None => None,
+            Some(flag) if flag.is_ident("i") => Some(true),
+            Some(flag) if flag.is_ident("s") => Some(false),
+            Some(_) => return Err(bad),
+        };
+        if tokens.len() > place.saturating_add(2) {
+            return Err(bad);
+        }
+        Ok(Simple::Attribute { space, shown, name, test, value, any_case })
+    }
+
+    /// What the colon at `at` begins.
+    fn pseudo(&mut self, tokens: &[Token<'c>], at: usize, job: Job<'c>, complex: usize, compound: usize) -> Result<(Simple, usize), SelectorError> {
+        let Some(&colon) = tokens.get(at) else { return Err(SelectorError::new(SelectorErrorKind::Empty, 0)) };
+        let one = at.saturating_add(1);
+        let two = at.saturating_add(2);
+        let Some(&name) = tokens.get(one) else { return Err(error_at(SelectorErrorKind::Unexpected, colon)) };
+        let (element, after) = match name.kind() {
+            Kind::Colon => match tokens.get(two) {
+                Some(&token) if token.kind() == Kind::Ident || token.kind() == Kind::Function => match pseudo_element(token) {
+                    Some(found) => (found, at.saturating_add(3)),
+                    None => return Err(error_at(SelectorErrorKind::UnknownPseudoElement, colon)),
+                },
+                _ => return Err(error_at(SelectorErrorKind::Unexpected, colon)),
+            },
+            // The two that had one colon before there were two.
+            Kind::Ident if name.is_ident("before") => (PseudoElement::Before, two),
+            Kind::Ident if name.is_ident("after") => (PseudoElement::After, two),
+            Kind::Ident => return match pseudo_class(name) {
+                Some(which) => {
+                    if which == PseudoClass::Scope {
+                        self.out.has_scope = true;
+                    }
+                    Ok((Simple::PseudoClass(which), two))
+                }
+                None => Err(error_at(SelectorErrorKind::UnknownPseudoClass, colon)),
+            },
+            Kind::Function => return Ok((self.function(colon, name, job, complex, compound)?, two)),
+            _ => return Err(error_at(SelectorErrorKind::Unexpected, colon)),
+        };
+        if job.role != Role::Whole {
+            return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, colon));
+        }
+        Ok((Simple::PseudoElement(element), after))
+    }
+
+    /// A pseudo-class with an argument.
+    fn function(&mut self, colon: Token<'c>, name: Token<'c>, job: Job<'c>, complex: usize, compound: usize) -> Result<Simple, SelectorError> {
+        let bad = error_at(SelectorErrorKind::BadArgument, colon);
+        let Some(argument) = name.block() else { return Err(bad) };
+        if name.is_function("dir") {
+            let tokens = parts_of(argument.trimmed());
+            return match tokens.first() {
+                Some(&token) if tokens.len() == 1 && token.kind() == Kind::Ident => Ok(Simple::Dir(word(token))),
+                _ => Err(bad),
+            };
+        }
+        if name.is_function("heading") {
+            return match levels(argument) {
+                Some(found) => Ok(Simple::Heading(found)),
+                None => Err(bad),
+            };
+        }
+        let kind = if name.is_function("is") {
+            Some(ListKind::Is)
+        } else if name.is_function("where") {
+            Some(ListKind::Where)
+        } else if name.is_function("not") {
+            Some(ListKind::Not)
+        } else if name.is_function("has") {
+            Some(ListKind::Has)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            if kind == ListKind::Has && job.is_in_has {
+                return Err(error_at(SelectorErrorKind::NestedHas, colon));
+            }
+            if is_forgiving(Role::Of(kind)) && !is_any_value(argument) {
+                return Err(bad);
+            }
+            let list = self.wait(argument, Role::Of(kind), colon, job, complex, compound)?;
+            return Ok(Simple::List { kind, list });
+        }
+        let kind = if name.is_function("nth-child") {
+            NthKind::Child
+        } else if name.is_function("nth-last-child") {
+            NthKind::LastChild
+        } else if name.is_function("nth-of-type") {
+            NthKind::OfType
+        } else if name.is_function("nth-last-of-type") {
+            NthKind::LastOfType
+        } else {
+            return Err(error_at(SelectorErrorKind::UnknownPseudoClass, colon));
+        };
+        let (start, end) = argument.indices();
+        let mut of: Option<usize> = None;
+        let mut is_after_space = false;
+        for token in argument.iter() {
+            if token.is_ident("of") {
+                if !is_after_space {
+                    return Err(bad);
+                }
+                of = Some(token.index());
+                break;
+            }
+            is_after_space = token.kind() == Kind::Whitespace;
+        }
+        let Some(of) = of else {
+            return match nth(argument) {
+                Some((a, b)) => Ok(Simple::Nth { kind, a, b, list: None }),
+                None => Err(bad),
+            };
+        };
+        let Some((a, b)) = nth(self.css.between(start, of)) else { return Err(bad) };
+        if kind == NthKind::OfType || kind == NthKind::LastOfType {
+            return Err(bad);
+        }
+        let rest = self.css.between(of.saturating_add(1), end);
+        let list = self.wait(rest, Role::Nth { kind, a, b }, colon, job, complex, compound)?;
+        Ok(Simple::Nth { kind, a, b, list: Some(list) })
+    }
+
+    /// Puts an argument at the end of the lists to read, and gives the number that its list will have.
+    fn wait(&mut self, values: Values<'c>, role: Role, colon: Token<'c>, job: Job<'c>, complex: usize, compound: usize) -> Result<usize, SelectorError> {
+        if job.depth >= MAX_NESTING {
+            return Err(error_at(SelectorErrorKind::TooDeep, colon));
+        }
+        let list = self.jobs.len();
+        let is_in_has = job.is_in_has || role == Role::Of(ListKind::Has);
+        self.jobs.push(Job { values, role, depth: job.depth.saturating_add(1), is_in_has, complex, compound });
+        Ok(list)
+    }
+
+    /// Carries what is wrong in a list to the selector that it is in, the inner lists first, and weighs what is right. Gives what is wrong with
+    /// the whole.
+    fn carry_back(&mut self) -> Option<SelectorError> {
+        let mut weights: Vec<Specificity> = Vec::new();
+        for _ in 0..self.out.lists.len() {
+            weights.push(Specificity::ZERO);
+        }
+        for index in (0..self.out.lists.len()).rev() {
+            let Some(&list) = self.out.lists.get(index) else { continue };
+            let mut wrong: Option<SelectorError> = None;
+            let mut heaviest = Specificity::ZERO;
+            for complex in list.start..list.end {
+                let error = self.errors.get(complex).copied().flatten();
+                if error.is_some() {
+                    wrong = first_of(wrong, error);
+                    continue;
+                }
+                let weight = self.weigh(complex, weights.as_slice());
+                heaviest = heaviest.or(weight);
+                if let Some(data) = self.out.complexes.get_mut(complex) {
+                    data.weight = weight;
+                }
+            }
+            if let Some(place) = weights.get_mut(index) {
+                *place = heaviest;
+            }
+            if index == 0 {
+                return wrong;
+            }
+            if wrong.is_some() && !is_forgiving(list.role) {
+                if let Some(owner) = self.jobs.get(index) {
+                    if let Some(place) = self.errors.get_mut(owner.complex) {
+                        *place = first_of(*place, wrong);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn weigh(&self, complex: usize, lists: &[Specificity]) -> Specificity {
+        let mut total = Specificity::ZERO;
+        let Some(data) = self.out.complexes.get(complex) else { return total };
+        for compound in data.start..data.end {
+            for simple in self.out.compound_simples(compound) {
+                let of_list = |list: usize| -> Specificity { lists.get(list).copied().unwrap_or(Specificity::ZERO) };
+                total = total.plus(match simple {
+                    Simple::Type { name: Some(_), .. } | Simple::PseudoElement(_) => Specificity::new(0, 0, 1),
+                    Simple::Type { name: None, .. } => Specificity::ZERO,
+                    Simple::Id(_) => Specificity::new(1, 0, 0),
+                    Simple::Class(_) | Simple::Attribute { .. } | Simple::PseudoClass(_) | Simple::Dir(_) | Simple::Heading(_) => Specificity::new(0, 1, 0),
+                    Simple::Nth { list, .. } => match list {
+                        Some(list) => Specificity::new(0, 1, 0).plus(of_list(*list)),
+                        None => Specificity::new(0, 1, 0),
+                    },
+                    Simple::List { kind: ListKind::Where, .. } => Specificity::ZERO,
+                    Simple::List { list, .. } => of_list(*list),
+                });
+            }
+        }
+        total
+    }
+
+    /// With all known that is wrong: keeps the text of what was forgiven, tells each selector which lists are within it, and what of a tree it
+    /// has to see.
+    fn finish(&mut self) {
+        // For each selector, the one of the first list that it is within, if it counts; and for each list, whether it is asked of the element itself.
+        let mut tops: Vec<Option<usize>> = Vec::new();
+        for _ in 0..self.out.complexes.len() {
+            tops.push(None);
+        }
+        let mut is_asked: Vec<bool> = Vec::new();
+        for index in 0..self.out.lists.len() {
+            let Some(&list) = self.out.lists.get(index) else { break };
+            let Some(&job) = self.jobs.get(index) else { break };
+            let owner = tops.get(job.complex).copied().flatten();
+            let is_last = match self.out.complexes.get(job.complex) {
+                Some(complex) => job.compound.saturating_add(1) == complex.end,
+                None => false,
+            };
+            // The list that the owner is in is one of those before.
+            let is_owner_asked = match self.list_of(index, job.complex) {
+                Some(outer) => is_asked.get(outer).copied().unwrap_or(false),
+                None => false,
+            };
+            let is_here = index == 0 || (is_last && is_owner_asked);
+            is_asked.push(is_here && !matches!(list.role, Role::Of(ListKind::Has) | Role::Nth { .. }));
+            if index > 0 && owner.is_none() {
+                // It is in something that was left out.
+                continue;
+            }
+            for complex in list.start..list.end {
+                let is_wrong = self.errors.get(complex).copied().flatten().is_some();
+                if is_wrong {
+                    self.out.has_forgiven = true;
+                    let text = match self.items.get(complex) {
+                        Some(item) => item.closed_text().into_owned(),
+                        None => String::new(),
+                    };
+                    if let Some(data) = self.out.complexes.get_mut(complex) {
+                        data.forgiven = Some(text);
+                        data.end = data.start;
+                    }
+                    continue;
+                }
+                if let Some(place) = tops.get_mut(complex) {
+                    *place = if index == 0 { Some(complex) } else { owner };
+                }
+            }
+            if index == 0 {
+                self.note_pseudo_elements(list);
+            }
+            let (siblings, below, later) = self.reach(list);
+            if let Some(top) = if index == 0 { None } else { owner } {
+                if let Some(data) = self.out.complexes.get_mut(top) {
+                    data.lists.push(index);
+                    data.needs.siblings = data.needs.siblings || siblings || later || matches!(list.role, Role::Nth { .. });
+                    if list.role == Role::Of(ListKind::Has) {
+                        data.needs.below = data.needs.below.max(below);
+                        data.needs.later = data.needs.later || later;
+                        data.needs.all = data.needs.all || !is_here;
+                    }
+                }
+            }
+        }
+        for index in 0..self.out.len() {
+            self.order(index);
+        }
+    }
+
+    /// The list that a selector is in, one of those before `end`.
+    fn list_of(&self, end: usize, complex: usize) -> Option<usize> {
+        let mut low: usize = 0;
+        let mut found: Option<usize> = None;
+        // Lists have their selectors in order, so half of them can be left out each time.
+        let mut size = end.min(self.out.lists.len());
+        for _ in 0..usize::BITS {
+            if size == 0 {
+                break;
+            }
+            let half = size / 2;
+            let middle = low.saturating_add(half);
+            let Some(list) = self.out.lists.get(middle) else { break };
+            if list.start <= complex {
+                if complex < list.end {
+                    found = Some(middle);
+                    break;
+                }
+                low = middle.saturating_add(1);
+                size = size - half;
+                size = size.saturating_sub(1);
+            } else {
+                size = half;
+            }
+        }
+        found
+    }
+
+    fn note_pseudo_elements(&mut self, list: ListData) {
+        for index in list.start..list.end {
+            let Some(complex) = self.out.complexes.get_mut(index) else { break };
+            let Some(last) = complex.end.checked_sub(1) else { continue };
+            let Some(compound) = self.out.compounds.get(last) else { continue };
+            let Some(simple) = compound.end.checked_sub(1) else { continue };
+            if let Some(Simple::PseudoElement(which)) = self.out.simples.get(simple) {
+                complex.pseudo_element = Some(*which);
+            }
+        }
+    }
+
+    /// Whether a list's combinators look at siblings; and for `:has()`, how many levels down it looks and whether at later siblings.
+    fn reach(&self, list: ListData) -> (bool, usize, bool) {
+        let is_has = list.role == Role::Of(ListKind::Has);
+        let (mut siblings, mut below, mut later) = (false, 0usize, false);
+        for index in list.start..list.end {
+            let Some(complex) = self.out.complexes.get(index) else { break };
+            let mut depth: usize = 0;
+            for place in complex.start..complex.end {
+                let Some(compound) = self.out.compounds.get(place) else { break };
+                if place == complex.start && !is_has {
+                    continue;
+                }
+                match compound.combinator {
+                    Combinator::Descendant => depth = usize::MAX,
+                    Combinator::Child => depth = depth.saturating_add(1),
+                    Combinator::NextSibling | Combinator::SubsequentSibling => {
+                        siblings = true;
+                        later = later || is_has;
+                    }
+                }
+            }
+            below = below.max(depth);
+        }
+        (siblings, below, later)
+    }
+
+    /// Puts the lists within a selector of the first list in their order, the inner ones first, and adds what its own combinators need.
+    fn order(&mut self, top: usize) {
+        let Some(complex) = self.out.complexes.get(top) else { return };
+        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, place: 0 };
+        let (siblings, _, _) = self.reach(own);
+        let mut lists: Vec<usize> = Vec::new();
+        for &list in complex.lists.iter().rev() {
+            if let Some(data) = self.out.lists.get_mut(list) {
+                data.place = lists.len();
+            }
+            lists.push(list);
+        }
+        if let Some(complex) = self.out.complexes.get_mut(top) {
+            complex.lists = lists;
+            complex.needs.siblings = complex.needs.siblings || siblings;
+        }
+    }
+}
+
+/// Whether nothing within is a broken string or address, or a bracket that closes nothing.
+fn is_any_value(values: Values<'_>) -> bool {
+    for token in values.iter() {
+        // A `;` or a `!` is no declaration's value and yet is one here.
+        let is_loose = matches!(token.kind(), Kind::Semicolon | Kind::Whitespace) || token.is_delim('!');
+        if !is_loose && !token.whole().is_declaration_value() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Integers with commas between them.
+fn levels(argument: Values<'_>) -> Option<Vec<i64>> {
+    let mut found: Vec<i64> = Vec::new();
+    for item in argument.split_commas() {
+        let tokens = parts_of(item.trimmed());
+        let &token = tokens.first()?;
+        let number = token.number()?;
+        if tokens.len() != 1 || token.kind() != Kind::Number || !number.is_integer() {
+            return None;
+        }
+        found.push(match number.integer() {
+            Some(level) => level,
+            // No level is so large or so small.
+            None => if number.value() < 0.0 { i64::MIN } else { i64::MAX },
+        });
+    }
+    Some(found)
+}
+
+fn pseudo_element(token: Token<'_>) -> Option<PseudoElement> {
+    if token.is_ident("before") {
+        Some(PseudoElement::Before)
+    } else if token.is_ident("after") {
+        Some(PseudoElement::After)
+    } else if token.is_ident("file-selector-button") {
+        Some(PseudoElement::FileSelectorButton)
+    } else {
+        None
+    }
+}
+
+fn pseudo_class(token: Token<'_>) -> Option<PseudoClass> {
+    let known: [(&str, PseudoClass); 22] = [
+        ("root", PseudoClass::Root),
+        ("empty", PseudoClass::Empty),
+        ("scope", PseudoClass::Scope),
+        ("first-child", PseudoClass::FirstChild),
+        ("last-child", PseudoClass::LastChild),
+        ("only-child", PseudoClass::OnlyChild),
+        ("first-of-type", PseudoClass::FirstOfType),
+        ("last-of-type", PseudoClass::LastOfType),
+        ("only-of-type", PseudoClass::OnlyOfType),
+        ("hover", PseudoClass::Hover),
+        ("active", PseudoClass::Active),
+        ("focus", PseudoClass::Focus),
+        ("focus-visible", PseudoClass::FocusVisible),
+        ("focus-within", PseudoClass::FocusWithin),
+        ("target", PseudoClass::Target),
+        ("disabled", PseudoClass::Disabled),
+        ("enabled", PseudoClass::Enabled),
+        ("checked", PseudoClass::Checked),
+        ("link", PseudoClass::Link),
+        ("any-link", PseudoClass::AnyLink),
+        ("visited", PseudoClass::Visited),
+        ("heading", PseudoClass::Heading),
+    ];
+    for (name, which) in known {
+        if token.is_ident(name) {
+            return Some(which);
+        }
+    }
+    None
+}

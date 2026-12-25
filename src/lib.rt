@@ -1,0 +1,30 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! CSS selectors by Selectors Level 4: read, written back, weighed, and matched with the elements of a nest tree.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod error;
+mod facts;
+mod find;
+mod namespaces;
+mod parse;
+mod region;
+mod selector;
+mod state;
+#[cfg(test)]
+mod tests;
+mod text;
+mod write;
+
+pub use error::{FindError, SelectorError, SelectorErrorKind};
+pub use facts::{is_disabled, is_rtl};
+pub use find::{Finder, MAX_STEPS};
+pub use namespaces::Namespaces;
+pub use parse::MAX_NESTING;
+pub use selector::{
+    AttributeTest, Combinator, Compound, Iter, List, ListKind, NthKind, Part, PartKind, PseudoClass, PseudoElement, Selector, Selectors, Specificity,
+};
+pub use state::State;

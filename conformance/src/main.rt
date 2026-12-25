@@ -1,0 +1,306 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs forage on the cases of web-platform-tests that are in this folder, and times it on trees and selectors that make work grow.
+
+#![dialect(Rust)]
+
+mod script;
+mod times;
+mod tree;
+
+use forage::{Finder, Selectors, State};
+use nest::node::{Dom, NodeId};
+use script::{Value, calls, rows};
+use std::process::ExitCode;
+use tree::{Style, build, ids_of, special};
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(name).expect(name)
+}
+
+/// What was run, what was wrong, and what was left out.
+struct Count {
+    run: usize,
+    wrong: usize,
+    left_out: usize,
+}
+
+impl Count {
+    fn new() -> Count {
+        Count { run: 0, wrong: 0, left_out: 0 }
+    }
+
+    fn case(&mut self, is_right: bool, what: &str) {
+        self.run += 1;
+        if !is_right {
+            self.wrong += 1;
+            println!("  wrong: {what}");
+        }
+    }
+
+    /// Prints the counts, and whether they are the ones that the README names.
+    fn close(self, name: &str, run: usize, left_out: usize) -> bool {
+        println!("{name}: {} run, {} wrong, {} left out", self.run, self.wrong, self.left_out);
+        if self.run != run || self.left_out != left_out {
+            println!("  but {run} should run and {left_out} be left out");
+        }
+        self.wrong == 0 && self.run == run && self.left_out == left_out
+    }
+}
+
+/// Names that forage does not know: a selector with one of them is refused, whatever the case wants.
+const UNKNOWN: [&str; 11] =
+    [":host", "::part", "::slotted", ":slotted", ":lang", ":first-line", ":first-letter", "::first-line", "::first-letter", ":state", "::cue"];
+
+fn has_unknown(selector: &str) -> bool {
+    UNKNOWN.iter().any(|name| selector.contains(name))
+}
+
+/// The page that `dom/nodes/selectors.js` is about, with each row on a document, an element in it, an element alone and a fragment, as an HTML
+/// and as an XHTML document.
+fn queries() -> bool {
+    let source = read("wpt/selectors.js");
+    let page = read("wpt/ParentNode-querySelector-All-content.xht");
+    let valid = source.find("var validSelectors").expect("the valid ones");
+    let end = source.find("var scopedSelectors").expect("the end");
+    let mut bad = Count::new();
+    for row in rows(&source[..valid]) {
+        let selector = row.text("selector");
+        bad.case(Selectors::parse(&selector).is_err(), &selector);
+    }
+    let mut good = Count::new();
+    let mut names = 0;
+    for row in rows(&source[valid..end]) {
+        let selector = row.text("selector");
+        if has_unknown(&selector) {
+            good.left_out += 1;
+            if Selectors::parse(&selector).is_ok() {
+                good.wrong += 1;
+                println!("  read, though unknown: {selector}");
+            }
+            continue;
+        }
+        names += 1;
+        let Ok(selectors) = Selectors::parse(&selector) else {
+            good.case(false, &selector);
+            continue;
+        };
+        if !row.raw("testType").contains("TEST_QSA") {
+            // For `matches()` alone.
+            continue;
+        }
+        let written = Selectors::parse(&selectors.to_string()).expect("what was written");
+        let mut wanted = row.list("expect");
+        // The page has the rule of Level 3. Level 4 lets an empty element have white space, as this one has.
+        if MOVED.contains(&selector.as_str()) {
+            let at = wanted.iter().position(|id| id == "pseudo-empty-p2").expect("the paragraph before");
+            wanted.insert(at + 1, "pseudo-empty-p3".to_string());
+        }
+        let excluded = row.list("exclude");
+        for style in [Style::Html, Style::Xhtml] {
+            if excluded.iter().any(|name| name == style.name()) {
+                continue;
+            }
+            for place in ["document", "element", "detached", "fragment"] {
+                if excluded.iter().any(|name| name == place) {
+                    continue;
+                }
+                let mut dom = Dom::new();
+                let document = build(&mut dom, &page, style);
+                let state = State::new().with_target(tree::by_id(&dom, document, "target"));
+                let root = special(&mut dom, document, place);
+                let found = |selectors: &Selectors| -> Vec<String> {
+                    let all = Finder::new(selectors, &dom).with_state(&state).all(root).expect("an answer");
+                    let first = Finder::new(selectors, &dom).with_state(&state).first(root).expect("an answer");
+                    assert!(first == all.first().copied());
+                    ids_of(&dom, &all)
+                };
+                let got = found(&selectors);
+                let is_right = got == wanted && found(&written) == wanted;
+                good.case(is_right, &format!("{selector} in {place}, {}: {got:?}, not {wanted:?}", style.name()));
+            }
+        }
+    }
+    println!("{names} valid selectors");
+    let bad = bad.close("selectors.js, invalid", 34, 0);
+    good.close("selectors.js, valid", QUERIES, 11) && bad
+}
+
+/// Rows for which the standard has moved.
+const MOVED: [&str; 2] = ["#pseudo-empty p:empty", "#pseudo-empty :empty"];
+
+/// How many cases there are, so that none is lost unnoticed.
+const QUERIES: usize = 1506;
+const LISTS: usize = 286;
+const LISTS_LEFT_OUT: usize = 19;
+const MATCHES: usize = 81;
+
+/// Whether a selector is read, written as one of `wanted`, and read again as the same.
+fn is_written(selector: &str, wanted: &[String]) -> bool {
+    match Selectors::parse(selector) {
+        Ok(read) => {
+            let text = read.to_string();
+            let again = Selectors::parse(&text).map(|again| again.to_string());
+            wanted.contains(&text) && again == Ok(text)
+        }
+        Err(_) => false,
+    }
+}
+
+/// The lists of `css/selectors/parsing`.
+fn lists() -> bool {
+    let mut count = Count::new();
+    let mut files: Vec<String> = std::fs::read_dir("wpt/parsing").expect("wpt/parsing").map(|entry| entry.expect("a file").file_name().to_string_lossy().to_string()).collect();
+    files.sort();
+    for file in files {
+        let source = read(&format!("wpt/parsing/{file}"));
+        for call in calls(&source) {
+            // The selectors of the call, with what they are to be written as, or None if they are to be refused.
+            let mut cases: Vec<(String, Option<Vec<String>>)> = Vec::new();
+            match call.name.as_str() {
+                "test_valid_selector" | "test_valid_forgiving_selector" => {
+                    let Some(Value::Text(selector)) = call.arguments.get(0).cloned() else { continue };
+                    let wanted = match call.arguments.get(1) {
+                        Some(Value::Text(text)) => vec![text.clone()],
+                        Some(Value::List(texts)) => texts.clone(),
+                        _ => vec![selector.clone()],
+                    };
+                    cases.push((selector, Some(wanted)));
+                }
+                "test_invalid_selector" => {
+                    let Some(Value::Text(selector)) = call.arguments.get(0).cloned() else { continue };
+                    cases.push((selector, None));
+                }
+                "assert_valid" => {
+                    let Some(Value::Text(pattern)) = call.arguments.get(1).cloned() else { continue };
+                    let wanted = match call.arguments.get(2) {
+                        Some(Value::Text(text)) => text.clone(),
+                        _ => pattern.clone(),
+                    };
+                    for name in [":is", ":where"] {
+                        cases.push((pattern.replace("{}", name), Some(vec![wanted.replace("{}", name)])));
+                    }
+                }
+                "assert_selector_serializes_to" | "assert_invalid_selector" => {
+                    let Some(Value::Sum(first)) = call.arguments.get(0).cloned() else { continue };
+                    for source in [":nth-child", ":nth-last-child", ":nth-of-type", ":nth-last-of-type"] {
+                        let wanted = match call.arguments.get(1) {
+                            Some(Value::Sum(text)) => Some(vec![format!("{source}{text}")]),
+                            _ => None,
+                        };
+                        cases.push((format!("{source}{first}"), wanted));
+                    }
+                }
+                _ => continue,
+            }
+            for (selector, wanted) in cases {
+                if has_unknown(&selector) {
+                    count.left_out += 1;
+                    continue;
+                }
+                match wanted {
+                    Some(wanted) => {
+                        let is_right = is_written(&selector, &wanted);
+                        count.case(is_right, &format!("{file}: {selector}: {:?}, not {wanted:?}", Selectors::parse(&selector).map(|read| read.to_string())));
+                    }
+                    None => count.case(Selectors::parse(&selector).is_err(), &format!("{file}: {selector} is read")),
+                }
+            }
+        }
+    }
+    count.close("css/selectors/parsing", LISTS, LISTS_LEFT_OUT)
+}
+
+/// The pages of `css/selectors` that hold a tree and what selectors find in it.
+fn matches() -> bool {
+    let mut count = Count::new();
+    for file in ["has-basic", "has-relative-argument", "has-argument-with-explicit-scope", "is-where-basic"] {
+        let source = read(&format!("wpt/matching/{file}.html"));
+        let start = source.find("<main").expect("a tree");
+        let end = start + source[start..].find("<script>").expect("its end");
+        let mut dom = Dom::new();
+        let document = build(&mut dom, &format!("<html id=\"html\">{}", &source[start..end]), Style::Html);
+        let main = {
+            let selectors = Selectors::parse("main").expect("main");
+            Finder::new(&selectors, &dom).first(document).expect("an answer").expect("main")
+        };
+        let find = |root: NodeId, selector: &str| -> Option<Vec<String>> {
+            let selectors = Selectors::parse(selector).ok()?;
+            let mut found = ids_of(&dom, &Finder::new(&selectors, &dom).all(root).ok()?);
+            found.sort();
+            Some(found)
+        };
+        for call in calls(&source[end..]) {
+            let mut arguments = call.arguments.iter().cloned();
+            let mut next = || arguments.next().unwrap_or(Value::Other(String::new()));
+            let what = format!("{file}: {:?}", call.arguments);
+            match call.name.as_str() {
+                "test_selector_all" | "test_selector" | "compare_selector_all" => {
+                    let mut first = next();
+                    let mut root = main;
+                    if let Value::Other(scope) = &first {
+                        if !scope.starts_with("scope1") && !scope.starts_with("scope2") {
+                            continue;
+                        }
+                        root = tree::by_id(&dom, document, scope);
+                        first = next();
+                    }
+                    let Value::Text(selector) = first else { continue };
+                    let got = find(root, &selector);
+                    let wanted = match next() {
+                        Value::Text(other) => find(root, &other),
+                        Value::Names(names) => {
+                            let mut names = names;
+                            names.sort();
+                            Some(names)
+                        }
+                        Value::Other(name) => {
+                            // The first alone.
+                            let selectors = Selectors::parse(&selector).expect("a selector");
+                            let first = Finder::new(&selectors, &dom).first(root).expect("an answer").expect("an element");
+                            count.case(ids_of(&dom, &[first]) == [name], &what);
+                            continue;
+                        }
+                        _ => None,
+                    };
+                    count.case(got.is_some() && got == wanted, &what);
+                }
+                "test_closest" | "test_matches" => {
+                    let (Value::Other(node), Value::Text(selector), Value::Other(wanted)) = (next(), next(), next()) else { continue };
+                    if node == "node" {
+                        continue;
+                    }
+                    let node = tree::by_id(&dom, document, &node);
+                    let selectors = Selectors::parse(&selector).expect("a selector");
+                    let mut finder = Finder::new(&selectors, &dom);
+                    if call.name == "test_closest" {
+                        let found = finder.closest(node).expect("an answer").expect("an element");
+                        count.case(ids_of(&dom, &[found]) == [wanted], &what);
+                    } else {
+                        count.case(finder.matches(node) == Ok(wanted == "true"), &what);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    count.close("css/selectors, matching", MATCHES, 0)
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let is_right = match arguments.first().map(|name| name.as_str()) {
+        Some("cases") => {
+            // Each of them, whatever the others say.
+            let (first, second, third) = (queries(), lists(), matches());
+            first && second && third
+        }
+        Some("times") => times::run(),
+        _ => {
+            eprintln!("usage: conformance cases | times");
+            false
+        }
+    };
+    if is_right { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

@@ -1,0 +1,162 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The part of a tree that a question is about, as a list in tree order, and what goes from one element to its relatives there.
+
+use crate::FindError;
+use crate::facts::Meter;
+use crate::selector::Combinator;
+use nest::node::{Dom, NodeId};
+use std::vec::Vec;
+
+/// No entry. No list is so long, so whatever is asked of it is not there.
+pub(crate) const NONE: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Entry {
+    pub id: NodeId,
+    /// The entries of its parent and of the element before it, if they are there.
+    pub parent: usize,
+    pub previous: usize,
+    /// It stands for the fragment that is the `:scope`, and is no element.
+    pub is_virtual: bool,
+}
+
+/// Elements in tree order: a parent comes before its children, and each of these before its later siblings.
+#[derive(Drop)]
+pub(crate) struct Region {
+    pub entries: Vec<Entry>,
+    /// The last child of each entry, and the last one without a parent.
+    last_children: Vec<usize>,
+    last_top: usize,
+}
+
+impl Region {
+    pub fn new() -> Region {
+        Region { entries: Vec::new(), last_children: Vec::new(), last_top: NONE }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Adds an element behind all others, as the last child so far of `parent`, and gives its entry.
+    pub fn add(&mut self, id: NodeId, parent: usize) -> usize {
+        let at = self.entries.len();
+        let mut previous = self.last_top;
+        match self.last_children.get_mut(parent) {
+            Some(last) => {
+                previous = *last;
+                *last = at;
+            }
+            None => self.last_top = at,
+        }
+        self.entries.push(Entry { id, parent, previous, is_virtual: false });
+        self.last_children.push(NONE);
+        at
+    }
+
+    /// Adds the fragment that is the `:scope`, before anything else.
+    pub fn add_virtual(&mut self, id: NodeId) -> usize {
+        self.entries.push(Entry { id, parent: NONE, previous: NONE, is_virtual: true });
+        self.last_children.push(NONE);
+        self.entries.len().saturating_sub(1)
+    }
+
+    /// Adds the elements up to `depth` levels below the node `id`, whose own entry is `parent`.
+    pub fn add_below(&mut self, dom: &Dom, meter: &mut Meter, id: NodeId, parent: usize, depth: usize) -> Result<(), FindError> {
+        let mut open: Vec<(NodeId, usize, usize)> = Vec::new();
+        push_children(dom, &mut open, id, parent, depth)?;
+        for _ in 0..dom.live().saturating_add(1) {
+            let Some((id, parent, depth)) = open.pop() else { break };
+            meter.spend(1)?;
+            if dom.node(id)?.is_element() {
+                let at = self.add(id, parent);
+                push_children(dom, &mut open, id, at, depth)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Puts the children of `id` on `open`, the last one first, if they are within `depth`.
+fn push_children(dom: &Dom, open: &mut Vec<(NodeId, usize, usize)>, id: NodeId, parent: usize, depth: usize) -> Result<(), FindError> {
+    if depth > 0 {
+        for &child in dom.children(id)?.iter().rev() {
+            open.push((child, parent, depth - 1));
+        }
+    }
+    Ok(())
+}
+
+/// A yes or no for each entry of a region.
+#[derive(Clone, Drop)]
+pub(crate) struct Column {
+    words: Vec<u64>,
+}
+
+impl Column {
+    pub fn new(len: usize) -> Column {
+        let mut words: Vec<u64> = Vec::new();
+        for _ in 0..(len / 64).saturating_add(1) {
+            words.push(0);
+        }
+        Column { words }
+    }
+
+    pub fn has(&self, at: usize) -> bool {
+        match self.words.get(at / 64) {
+            Some(&word) => (word >> (at % 64)) & 1 == 1,
+            None => false,
+        }
+    }
+
+    pub fn set(&mut self, at: usize) {
+        if let Some(word) = self.words.get_mut(at / 64) {
+            *word = *word | (1u64 << (at % 64));
+        }
+    }
+
+    /// Sets all that `other` has.
+    pub fn join(&mut self, other: &Column) {
+        for (word, &more) in self.words.iter_mut().zip(other.words.iter()) {
+            *word = *word | more;
+        }
+    }
+}
+
+/// The entries that stand to one of `column` as `combinator` says, that one on the left.
+pub(crate) fn right_of(region: &Region, column: &Column, combinator: Combinator) -> Column {
+    let mut out = Column::new(region.len());
+    for at in 0..region.len() {
+        let Some(&entry) = region.entries.get(at) else { break };
+        let is_there = match combinator {
+            Combinator::Child => column.has(entry.parent),
+            Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),
+            Combinator::NextSibling => column.has(entry.previous),
+            Combinator::SubsequentSibling => column.has(entry.previous) || out.has(entry.previous),
+        };
+        if is_there {
+            out.set(at);
+        }
+    }
+    out
+}
+
+/// The entries to which one of `column` stands as `combinator` says, that one on the right.
+pub(crate) fn left_of(region: &Region, column: &Column, combinator: Combinator) -> Column {
+    let mut out = Column::new(region.len());
+    for at in (0..region.len()).rev() {
+        let Some(&entry) = region.entries.get(at) else { continue };
+        let (relative, goes_on) = match combinator {
+            Combinator::Child => (entry.parent, false),
+            Combinator::Descendant => (entry.parent, true),
+            Combinator::NextSibling => (entry.previous, false),
+            Combinator::SubsequentSibling => (entry.previous, true),
+        };
+        if column.has(at) || (goes_on && out.has(at)) {
+            out.set(relative);
+        }
+    }
+    out
+}

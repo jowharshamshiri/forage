@@ -1,0 +1,178 @@
+// Copyright 2026 The forage contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Trees and selectors that make work grow, each at two sizes.
+
+use crate::tree::units;
+use forage::{Finder, Selectors, State};
+use nest::name::Namespace;
+use nest::node::{Attribute, Dom, NodeId};
+use std::time::Instant;
+
+fn add(dom: &mut Dom, document: NodeId, parent: NodeId, name: &str, attributes: &[(&str, &str)]) -> NodeId {
+    let element = dom.create_element(document, Namespace::Html, None, units(name)).expect("an element");
+    for (name, value) in attributes {
+        dom.append_attribute(element, Attribute::new(Namespace::None, None, units(name), units(value))).expect("an attribute");
+    }
+    dom.insert(element, parent, None, true).expect("in its place");
+    element
+}
+
+fn say(dom: &mut Dom, document: NodeId, parent: NodeId, text: &str) {
+    let node = dom.create_text(document, units(text)).expect("a text");
+    dom.insert(node, parent, None, true).expect("in its place");
+}
+
+/// A document with about `size` elements of a shape, and a state that says something of each.
+fn page(shape: &str, size: usize) -> (Dom, NodeId, State) {
+    let mut dom = Dom::with_limit(usize::MAX);
+    let document = dom.create_document(true, b"text/html").expect("a document");
+    let root = add(&mut dom, document, document, "html", &[("dir", "auto")]);
+    let mut state = State::new();
+    match shape {
+        // Many siblings.
+        "row" => for at in 0..size {
+            let element = add(&mut dom, document, root, if at % 3 == 0 { "p" } else { "input" }, &[("class", "x y"), ("type", "checkbox")]);
+            state.set_checked(element, at % 2 == 0);
+        },
+        // Chains as deep as may be, in a disabled field set that has a long attribute and a late legend.
+        "chains" => {
+            let long = "x".repeat(size);
+            let set = add(&mut dom, document, root, "fieldset", &[("title", &long), ("disabled", ""), ("headingoffset", "1"), ("dir", "auto")]);
+            for _ in 0..size / 250 {
+                let mut at = set;
+                for depth in 0..250 {
+                    at = add(&mut dom, document, at, if depth % 2 == 0 { "div" } else { "h1" }, &[("class", "x")]);
+                }
+                add(&mut dom, document, at, "input", &[]);
+            }
+            add(&mut dom, document, set, "legend", &[]);
+        }
+        // As a page is: 10 below each, with text.
+        _ => {
+            let mut level = vec![root];
+            let mut count = 0;
+            while count < size {
+                let mut next = Vec::new();
+                for parent in level {
+                    for at in 0..10 {
+                        if count < size {
+                            let element = add(&mut dom, document, parent, if at % 2 == 0 { "div" } else { "b" }, &[("class", if at == 3 { "x" } else { "y z" }), ("dir", if at == 7 { "auto" } else { "" })]);
+                            say(&mut dom, document, element, " . ");
+                            next.push(element);
+                            count += 1;
+                        }
+                    }
+                }
+                level = next;
+            }
+        }
+    }
+    (dom, document, state)
+}
+
+const SELECTORS: [&str; 42] = [
+    "*", ".x", "p, input, div", "* *", "* > *", "* + *", "* ~ *", "q * * * * * * * *", "q ~ * ~ * ~ * ~ *", "q > * ~ * * + *", "#q ~ p", ":not(#q ~ p)",
+    ":nth-child(odd)", ":nth-last-child(3n+1)", ":nth-of-type(2)", ":nth-last-of-type(2n)", ":only-of-type", ":first-child", ":last-child",
+    ":nth-child(2n of .x)", ":nth-last-child(2 of :nth-child(2n of :nth-last-child(n+3 of .x, p)))",
+    ":has(q)", ":has(> q)", ":has(+ q)", ":has(~ q)", ":has(* ~ q)", ":has(> * + * q)", "*:has(~ * q) *", ":not(:has(q)) :not(:has(~ q))", ":has(*)",
+    ":is(q *, * q) *", ":is(:is(:is(:is(* *) *) *) *) *", ":not(:not(:not(q *) *) *)", ":nth-child(2 of :has(~ .x))",
+    ":dir(rtl)", ":disabled", ":enabled", ":checked", ":heading(3)", ":empty", ":scope *", "[class~=y]:not([title*=xxxxxxxxy])",
+];
+
+/// The best of three times, in milliseconds.
+fn time(selectors: &Selectors, dom: &Dom, document: NodeId, state: &State) -> (f64, u64) {
+    let mut best = f64::MAX;
+    let mut steps = 0;
+    for _ in 0..3 {
+        let start = Instant::now();
+        let mut finder = Finder::new(selectors, dom).with_state(state).with_max_steps(u64::MAX);
+        let found = finder.all(document).expect("an answer").len();
+        best = best.min(start.elapsed().as_secs_f64() * 1000.0 + (found & 0) as f64);
+        steps = finder.steps();
+        if best > 500.0 {
+            break;
+        }
+    }
+    (best, steps)
+}
+
+/// Whether ten times as much took much more than ten times as long. What takes less than 5 ms says nothing.
+fn is_steep(few: f64, many: f64) -> bool {
+    many > 5.0 && many > few * 40.0
+}
+
+/// The memory in use, in bytes.
+fn memory() -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("status");
+    let line = status.lines().find(|line| line.starts_with("VmRSS:")).expect("VmRSS");
+    line.split_whitespace().nth(1).expect("a number").parse::<f64>().expect("a number") * 1024.0
+}
+
+/// Prints what a `Finder` keeps that has looked at a whole tree, and what a long selector takes.
+fn weigh() {
+    let (dom, document, state) = page("page", 1_000_000);
+    let selectors = Selectors::parse(":has(q), :nth-child(3), :dir(rtl), * *").expect("selectors");
+    let before = memory();
+    let mut finder = Finder::new(&selectors, &dom).with_state(&state).with_max_steps(u64::MAX);
+    let found = finder.all(document).expect("an answer").len();
+    println!("a finder keeps {:.0} bytes for each of 2,000,000 nodes, {found} found", (memory() - before) / 2_000_000.0);
+    drop(finder);
+    let text = format!("a{}", ".b".repeat(1_000_000));
+    let before = memory();
+    let selectors = Selectors::parse(&text).expect("a selector");
+    println!("a selector takes {:.0} bytes for each of {} classes", (memory() - before) / 1_000_000.0, selectors.get(0).expect("one").specificity().classes());
+}
+
+pub fn run() -> bool {
+    weigh();
+    let mut is_right = true;
+    for shape in ["row", "chains", "page"] {
+        let (small, small_document, small_state) = page(shape, 10_000);
+        let (large, large_document, large_state) = page(shape, 100_000);
+        for text in SELECTORS {
+            let selectors = Selectors::parse(text).expect(text);
+            let (few, few_steps) = time(&selectors, &small, small_document, &small_state);
+            let (many, steps) = time(&selectors, &large, large_document, &large_state);
+            let nanoseconds = many * 1_000_000.0 / steps as f64;
+            // Ten times the elements are to take ten times the steps. A step may take longer where a tree no longer fits in the caches.
+            let is_bad = steps > few_steps * 12 || is_steep(few, many);
+            println!("{shape:8}{few:10.2}{many:10.2} ms{steps:12} steps{nanoseconds:7.1} ns{}  {text}", if is_bad { "  STEEP" } else { "" });
+            is_right = is_right && !is_bad;
+        }
+    }
+    // Long selectors on a deep tree, and texts that are read and written.
+    let (dom, document, state) = page("chains", 2_000);
+    for (before, one, after) in [
+        ("q", " *", ""), ("q", " > *", ""), ("q", ", q", ""), ("*", ":not(q *)", ""), ("*", ":has(q)", ""), ("*", ".x", ""), ("*", ":nth-child(n of *)", ""), (":is(", "*,", "q)"),
+        (":is(", "?,", "q)"), ("*", ":is(:is(:is(q *)))", ""),
+    ] {
+        let mut took = Vec::new();
+        for count in [1_000, 10_000] {
+            let text = format!("{before}{}{after}", one.repeat(count));
+            let start = Instant::now();
+            let selectors = Selectors::parse(&text).expect(before);
+            let written = selectors.to_string();
+            let read = start.elapsed().as_secs_f64() * 1000.0;
+            let again = Selectors::parse(&written).expect("what was written").to_string();
+            assert!(again == written);
+            took.push((read, time(&selectors, &dom, document, &state).0));
+        }
+        let is_bad = is_steep(took[0].0, took[1].0) || is_steep(took[0].1, took[1].1);
+        println!("{before}{one}…: read and written {:.2}, {:.2} ms; found {:.2}, {:.2} ms{}", took[0].0, took[1].0, took[0].1, took[1].1, if is_bad { "  STEEP" } else { "" });
+        is_right = is_right && !is_bad;
+    }
+    for (before, one, after) in [("", ":not(", "a"), ("", ":is(", "a"), ("", ":is(b!", ""), ("", ":has(", "a"), ("[", "[", ""), (":is(", "(", ""), ("", "\\", "a"), ("a:nth-child(", " of", ")")] {
+        let mut took = Vec::new();
+        for count in [20_000, 200_000] {
+            let text = format!("{before}{}{after}", one.repeat(count));
+            let start = Instant::now();
+            let _ = Selectors::parse(&text).map(|read| read.to_string());
+            took.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let is_bad = is_steep(took[0], took[1]);
+        println!("{before}{one}…{after}: {:.2}, {:.2} ms{}", took[0], took[1], if is_bad { "  STEEP" } else { "" });
+        is_right = is_right && !is_bad;
+    }
+    is_right
+}

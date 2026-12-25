@@ -1,0 +1,20 @@
+# Copyright 2026 The forage contributors
+# SPDX-License-Identifier: Apache-2.0
+
+module(
+    name = "conformance",
+)
+
+# tools/bazel.sh says where the toolchain's Rattle is.
+bazel_dep(name = "rattle", version = "0.3.58")
+
+bazel_dep(name = "can.forage", repo_name = "forage")
+local_path_override(
+    module_name = "can.forage",
+    path = "..",
+)
+
+# The can's own needs, whose types it takes and gives.
+bazel_dep(name = "can.nest", version = "0.2.60", repo_name = "nest")
+
+bazel_dep(name = "can.snip", version = "0.5.110", repo_name = "snip")

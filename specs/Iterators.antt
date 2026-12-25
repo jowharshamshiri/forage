@@ -1,0 +1,25 @@
+-- Copyright 2026 The forage contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That the walk over the selectors of a list ends.
+
+pub from Rattle.core.specs.Traits.Iterator use Lifted
+pub from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.forage.types use selector-Iter
+from RattleGenerated.Prelude use None, Option, Some, ℕ, ⊤, ◌-◌, ◌<◌
+
+-- How many there are from one number to another.
+abbrev pub span : (at end : ℕ) → ℕ
+span at end = end - at
+
+abbrev pub Gives_selector : {A : Type 0} → selector-Iter → Option A → selector-Iter → Type 0
+Gives_selector _ None _ = ⊤
+Gives_selector before (Some _) after = span after.at after.end < span before.at before.end
+
+abbrev pub selectors_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_selector {A = A}))
+selectors_left = record {
+  at_most = λ it. span it.at it.end;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
