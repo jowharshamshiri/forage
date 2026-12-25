@@ -3,15 +3,18 @@
 
 //! Finds what selectors match.
 //!
-//! A question about one element is answered from the part of the tree that the selector can see from there: a list of elements in tree order
-//! (`Region`). The lists within the selector are worked out before what they are in, each for all elements of the region, and a selector from
+//! For most selectors, a question about one element is answered by a walk from there: to the siblings before it, and up, as far as a compound is
+//! still waited for (`Finder::walk`). It goes once, with all that may match on the way, so it does not come back to try another.
+//!
+//! For `:has()`, `of`, and lists with combinators or lists in them, it is answered from the part of the tree that the selector can see: a list
+//! of elements in tree order (`Region`). The lists within the selector are worked out before what they are in, each for all elements of the region, and a selector from
 //! its first compound to its last, or for `:has()` from the last to the first. So nothing is tried twice, and nothing calls itself.
 //!
 //! Once the questions about a selector have looked at as many elements as the tree has, it is worked out for the whole tree, and kept.
 
 use crate::facts::{self, Facts, Meter, Scope, Sight};
 use crate::region::{Column, NONE, Region, left_of, right_of};
-use crate::selector::{ComplexData, CompoundData, ListKind, NthKind, Part, PseudoClass, Role, Selectors, Simple};
+use crate::selector::{Combinator, ComplexData, CompoundData, ListKind, NthKind, Part, PseudoClass, Role, Selectors, Simple};
 use crate::{FindError, State};
 use nest::node::{Dom, Kind, MAX_DEPTH, NodeId};
 use std::collections::HashMap;
@@ -270,6 +273,19 @@ impl<'a> Finder<'a> {
                 }
             }
         }
+        // A fragment as the scope is no element, which a walk does not meet.
+        if complex.is_walkable && spent <= self.dom.live() && !matches!(scope, Scope::Virtual(_)) {
+            if !self.is_compound(selectors, last, element, scope)? {
+                return Ok(false);
+            }
+            if last == complex.start {
+                return Ok(true);
+            }
+            let (found, visited) = self.walk(selectors, complex, element, scope)?;
+            // Most walks are short, and their number is not worth a note until they are many.
+            self.notes().spent.insert(selector, spent.saturating_add(visited));
+            return Ok(found);
+        }
         // The last compound refuses most elements, and is all that many selectors have.
         let Some(compound) = selectors.compounds.get(last) else { return Ok(false) };
         let sight = self.sight(scope);
@@ -320,6 +336,106 @@ impl<'a> Finder<'a> {
             notes.each.insert((tree, selector), None);
         }
         Ok(is_match)
+    }
+
+    /// Whether an element matches a compound whose lists are all plain.
+    fn is_compound(&mut self, selectors: &Selectors, index: usize, element: NodeId, scope: Scope) -> Result<bool, FindError> {
+        let Some(compound) = selectors.compounds.get(index) else { return Ok(false) };
+        if !self.is_in_default(compound, element)? {
+            return Ok(false);
+        }
+        let sight = self.sight(scope);
+        for simple in selectors.compound_simples(index) {
+            let is_match = match simple {
+                Simple::List { kind, list } => self.is_any_of(selectors, *list, element, scope)? != (*kind == ListKind::Not),
+                _ => facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)?,
+            };
+            if !is_match {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether an element matches one of the selectors of a plain list.
+    fn is_any_of(&mut self, selectors: &Selectors, list: usize, element: NodeId, scope: Scope) -> Result<bool, FindError> {
+        let sight = self.sight(scope);
+        let Some(&list) = selectors.lists.get(list) else { return Ok(false) };
+        self.meter.spend(1)?;
+        for place in list.start..list.end {
+            self.meter.spend(1)?;
+            let Some(complex) = selectors.complexes.get(place) else { break };
+            if complex.start == complex.end {
+                continue;
+            }
+            let Some(compound) = selectors.compounds.get(complex.start) else { break };
+            let mut is_match = self.is_in_default(compound, element)?;
+            for simple in selectors.compound_simples(complex.start) {
+                is_match = is_match && facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)?;
+                if !is_match {
+                    break;
+                }
+            }
+            if is_match {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the compounds before the last one match around an element that the last one matches, and how many elements that took.
+    ///
+    /// It goes to the siblings before the element, then to the parent, to the siblings before that, and so on. Each compound that is waited for
+    /// has a bit: those that the next element there has to match, and those that any further one may. All ways to match are followed at once, so
+    /// no element is met twice.
+    fn walk(&mut self, selectors: &Selectors, complex: &ComplexData, element: NodeId, scope: Scope) -> Result<(bool, usize), FindError> {
+        let dom = self.dom;
+        let count = complex.end.saturating_sub(complex.start).min(64);
+        let mut matched: u64 = 1u64 << (count.saturating_sub(1) % 64);
+        let (mut left_next, mut left_any, mut up_next, mut up_any) = (0u64, 0u64, 0u64, 0u64);
+        let mut at = element;
+        for visited in 1..dom.live().saturating_add(2) {
+            if matched & 1 == 1 {
+                return Ok((true, visited));
+            }
+            for index in 1..count {
+                if (matched >> index) & 1 == 0 {
+                    continue;
+                }
+                let Some(compound) = selectors.compounds.get(complex.start.saturating_add(index)) else { break };
+                let before = 1u64 << (index - 1);
+                match compound.combinator {
+                    Combinator::NextSibling => left_next = left_next | before,
+                    Combinator::SubsequentSibling => left_any = left_any | before,
+                    Combinator::Child => up_next = up_next | before,
+                    Combinator::Descendant => up_any = up_any | before,
+                }
+            }
+            let mut next: Option<NodeId> = None;
+            let mut waiting = left_next | left_any;
+            left_next = 0;
+            if waiting != 0 {
+                next = facts::previous(&mut self.meter, dom, at)?;
+            }
+            if next.is_none() {
+                left_any = 0;
+                waiting = up_next | up_any;
+                up_next = 0;
+                if waiting != 0 {
+                    next = dom.parent_element(at)?;
+                }
+            }
+            let Some(there) = next else { return Ok((false, visited)) };
+            at = there;
+            self.meter.spend(1)?;
+            matched = 0;
+            for index in 0..count {
+                if (waiting >> index) & 1 == 1 && self.is_compound(selectors, complex.start.saturating_add(index), at, scope)? {
+                    matched = matched | (1u64 << index);
+                }
+            }
+        }
+        Ok((false, dom.live()))
     }
 
     fn is_in_default(&mut self, compound: &CompoundData, element: NodeId) -> Result<bool, FindError> {

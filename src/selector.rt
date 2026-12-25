@@ -17,7 +17,7 @@ use std::fmt::{self, Display, Formatter};
 use std::vec::Vec;
 
 /// How a compound stands to the one before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Combinator {
     /// White space: somewhere within it.
     Descendant,
@@ -30,7 +30,7 @@ pub enum Combinator {
 }
 
 /// What an attribute selector asks of the value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AttributeTest {
     /// `[a]`
     Exists,
@@ -49,7 +49,7 @@ pub enum AttributeTest {
 }
 
 /// The pseudo-classes without an argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoClass {
     Root,
     Empty,
@@ -75,7 +75,7 @@ pub enum PseudoClass {
     Heading,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
     After,
@@ -83,7 +83,7 @@ pub enum PseudoElement {
 }
 
 /// The pseudo-classes that count siblings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NthKind {
     Child,
     LastChild,
@@ -92,7 +92,7 @@ pub enum NthKind {
 }
 
 /// The pseudo-classes whose argument is a list of selectors and no more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ListKind {
     Is,
     Where,
@@ -101,7 +101,7 @@ pub enum ListKind {
 }
 
 /// How much a selector weighs against another: the ids first, then classes, attributes and pseudo-classes, then types and pseudo-elements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Specificity {
     ids: u32,
     classes: u32,
@@ -224,6 +224,8 @@ pub(crate) struct ComplexData {
     /// For a selector of the first list: the lists within it, the inner ones first, and what it needs.
     pub lists: Vec<usize>,
     pub needs: Needs,
+    /// Whether a walk from the element answers it (`Finder::walk`): every list in it is plain, and it has 64 compounds at most.
+    pub is_walkable: bool,
 }
 
 /// Whose argument a list is.
@@ -243,6 +245,8 @@ pub(crate) struct ListData {
     /// The selector of the first list that it is within, and where it is in the `lists` of that.
     pub top: usize,
     pub place: usize,
+    /// Whether each of its selectors is one compound without lists, for `:is()`, `:where()` and `:not()`. Then it is asked of an element alone.
+    pub is_plain: bool,
 }
 
 /// A list of selectors, such as `a:hover, .b > c`. `to_string` writes it as CSSOM does, which reads back as the same.

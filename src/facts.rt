@@ -279,6 +279,32 @@ pub(crate) fn is_nth(a: i32, b: i32, index: usize) -> bool {
     }
 }
 
+/// The element before one among its siblings. Only what stands between the two is passed over, so to ask it of all siblings is to go over them once.
+pub(crate) fn previous(meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<Option<NodeId>, FindError> {
+    let Some(parent) = dom.parent(id)? else { return Ok(None) };
+    let before = dom.children(parent)?.get(..dom.index(id)?).unwrap_or(&[]);
+    for &sibling in before.iter().rev() {
+        meter.spend(1)?;
+        if dom.node(sibling)?.is_element() {
+            return Ok(Some(sibling));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether no element comes after one among its siblings.
+fn is_last(meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
+    let Some(parent) = dom.parent(id)? else { return Ok(true) };
+    let behind = dom.children(parent)?.get(dom.index(id)?.saturating_add(1)..).unwrap_or(&[]);
+    for &sibling in behind.iter() {
+        meter.spend(1)?;
+        if dom.node(sibling)?.is_element() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<Spot, FindError> {
     let Some(parent) = dom.parent(id)? else { return Ok(ALONE) };
     let index = dom.index(id)?;
@@ -371,12 +397,9 @@ fn pseudo_class(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, which: P
             Scope::Virtual(_) => Ok(false),
         },
         PseudoClass::Empty => is_empty(meter, dom, id),
-        PseudoClass::FirstChild => Ok(spot(facts, meter, dom, id)?.first == 1),
-        PseudoClass::LastChild => Ok(spot(facts, meter, dom, id)?.last == 1),
-        PseudoClass::OnlyChild => {
-            let spot = spot(facts, meter, dom, id)?;
-            Ok(spot.first == 1 && spot.last == 1)
-        }
+        PseudoClass::FirstChild => Ok(previous(meter, dom, id)?.is_none()),
+        PseudoClass::LastChild => is_last(meter, dom, id),
+        PseudoClass::OnlyChild => Ok(previous(meter, dom, id)?.is_none() && is_last(meter, dom, id)?),
         PseudoClass::FirstOfType => Ok(spot(facts, meter, dom, id)?.first_of_type == 1),
         PseudoClass::LastOfType => Ok(spot(facts, meter, dom, id)?.last_of_type == 1),
         PseudoClass::OnlyOfType => {

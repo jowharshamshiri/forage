@@ -168,10 +168,11 @@ impl<'c> Reader<'c> {
                     pseudo_element: None,
                     lists: Vec::new(),
                     needs: Needs { siblings: false, below: 0, later: false, all: false },
+                    is_walkable: false,
                 });
             }
         }
-        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, top: usize::MAX, place: 0 });
+        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, top: usize::MAX, place: 0, is_plain: false });
     }
 
     /// Reads one selector: its compounds go to the end of the compounds.
@@ -664,6 +665,28 @@ impl<'c> Reader<'c> {
         }
     }
 
+    /// Whether a list is of `:is()`, `:where()` or `:not()`, and each of its selectors one compound without lists, or left out.
+    fn is_plain(&self, index: usize) -> bool {
+        let Some(list) = self.out.lists.get(index) else { return false };
+        if !is_of_any_namespace(list.role) {
+            return false;
+        }
+        for place in list.start..list.end {
+            let Some(complex) = self.out.complexes.get(place) else { return false };
+            if complex.end.saturating_sub(complex.start) > 1 {
+                return false;
+            }
+            if complex.start < complex.end {
+                for simple in self.out.compound_simples(complex.start) {
+                    if let Simple::List { .. } | Simple::Nth { list: Some(_), .. } = simple {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// The list that a selector is in, one of those before `end`.
     fn list_of(&self, end: usize, complex: usize) -> Option<usize> {
         let mut low: usize = 0;
@@ -733,19 +756,24 @@ impl<'c> Reader<'c> {
     /// Puts the lists within a selector of the first list in their order, the inner ones first, and adds what its own combinators need.
     fn order(&mut self, top: usize) {
         let Some(complex) = self.out.complexes.get(top) else { return };
-        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, top, place: 0 };
+        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, top, place: 0, is_plain: false };
         let (siblings, _, _) = self.reach(own);
+        let mut is_walkable = complex.end.saturating_sub(complex.start) <= 64;
         let mut lists: Vec<usize> = Vec::new();
         for &list in complex.lists.iter().rev() {
+            let is_plain = self.is_plain(list);
+            is_walkable = is_walkable && is_plain;
             if let Some(data) = self.out.lists.get_mut(list) {
                 data.top = top;
                 data.place = lists.len();
+                data.is_plain = is_plain;
             }
             lists.push(list);
         }
         if let Some(complex) = self.out.complexes.get_mut(top) {
             complex.lists = lists;
             complex.needs.siblings = complex.needs.siblings || siblings;
+            complex.is_walkable = is_walkable;
         }
     }
 }
