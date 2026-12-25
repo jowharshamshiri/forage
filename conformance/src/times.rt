@@ -4,7 +4,7 @@
 //! Trees and selectors that make work grow, each at two sizes.
 
 use crate::tree::units;
-use forage::{Finder, Namespaces, Selectors, State};
+use forage::{Finder, Namespaces, PartKind, Selector, Selectors, State};
 use nest::name::Namespace;
 use nest::node::{Attribute, Dom, NodeId};
 use std::time::Instant;
@@ -107,6 +107,23 @@ fn memory() -> f64 {
     let status = std::fs::read_to_string("/proc/self/status").expect("status");
     let line = status.lines().find(|line| line.starts_with("VmRSS:")).expect("VmRSS");
     line.split_whitespace().nth(1).expect("a number").parse::<f64>().expect("a number") * 1024.0
+}
+
+/// How many simple selectors there are, those in lists too.
+fn size_of(selectors: &Selectors) -> u64 {
+    let mut open: Vec<Selector<'_>> = selectors.iter().collect();
+    let mut count = 0;
+    while let Some(selector) = open.pop() {
+        for compound in selector.compounds() {
+            for part in compound.parts() {
+                count += 1;
+                if let PartKind::Selectors { list, .. } | PartKind::Nth { of: Some(list), .. } = part.kind() {
+                    open.extend(list.selectors());
+                }
+            }
+        }
+    }
+    count
 }
 
 /// Prints what a `Finder` keeps that has looked at a whole tree, and what a long selector takes.
@@ -266,8 +283,11 @@ pub fn run() -> bool {
             let (few, few_steps) = time(&selectors, &small, small_document, &small_state);
             let (many, steps) = time(&selectors, &large, large_document, &large_state);
             let nanoseconds = many * 1_000_000.0 / steps as f64;
-            // Ten times the elements are to take ten times the steps. A step may take longer where a tree no longer fits in the caches.
-            let is_bad = steps > few_steps * 12 || is_steep(few, many);
+            // So many for each node and simple selector, on both trees. The steps on one need not be ten times those on the other: a selector
+            // is worked out for the whole tree once questions took as many steps as that has nodes, which may be so on the larger one alone.
+            // A step may take longer where a tree no longer fits in the caches.
+            let most = |dom: &Dom| -> u64 { dom.live() as u64 * size_of(&selectors) * 12 };
+            let is_bad = few_steps > most(&small) || steps > most(&large) || is_steep(few, many);
             println!("{shape:8}{few:10.2}{many:10.2} ms{steps:12} steps{nanoseconds:7.1} ns{}  {text}", if is_bad { "  STEEP" } else { "" });
             is_right = is_right && !is_bad;
         }
