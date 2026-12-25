@@ -145,7 +145,7 @@ What `:scope` is, unless `with_scope` says it for all calls:
 
 ## Time and memory
 
-A step is about one look at one element, by one simple selector or one combinator, or 16 characters of a name, an address or a value compared, 4 where `*=` looks for a part. It took 2 to 40 ns on one ordinary machine.
+A step is about one look at one element, by one simple selector or one combinator, or 16 characters of a name, an address or a value compared, 4 where `*=` looks for a part. It took 2 to 50 ns on one ordinary machine that had other work too.
 
 - **All calls of one `Finder` together** take steps as the size of the tree times that of its selectors, comments, attributes and text included, and at most some 32 more for each selector in each question about an element. `closest` asks about up to 256. So keep one as long as the tree stays as it is; it borrows the tree, so it cannot outlive a change.
 - **But for selectors with `:scope`** and without `with_scope`: there `matches` and `closest` mean something else for each element, and so the bound is for each call. It is so for `all` and `first` with another root, too.
@@ -163,13 +163,13 @@ A step is about one look at one element, by one simple selector or one combinato
 
 | Selector | Time |
 |---|---|
-| `.x`; `* > *`; `q * * * * * * * *` | 11 ms; 27 ms; 36 ms |
-| `:nth-child(odd)`; `:nth-child(2n of .x)` | 15 ms; 31 ms |
-| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 30 ms; 19 ms |
-| `:is(:is(:is(:is(* *) *) *) *) *` | 57 ms |
+| `.x`; `* > *`; `q * * * * * * * *` | 13 ms; 12 ms; 32 ms |
+| `:nth-child(odd)`; `:nth-child(2n of .x)` | 21 ms; 37 ms |
+| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 36 ms; 23 ms |
+| `:is(:is(:is(:is(* *) *) *) *) *`; `:not(:not(:not(q *) *) *)` | 39 ms; 57 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
-- **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 170 bytes for each simple one.
+- **Memory:** a `Finder` that has looked at a whole tree keeps about 100 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 170 bytes for each simple one.
 - **`MAX_NESTING`:** 32 lists of selectors in each other. One more is an error, which `:is()` forgives. nest's own limit on depth is 256.
 
 ## What is proved
