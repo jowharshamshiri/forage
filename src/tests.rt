@@ -42,6 +42,7 @@ fn split_name(name: &str) -> (&str, &str) {
 
 /// Puts what `markup` has into `parent`.
 #[partial]
+#[unconfined]
 fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
     let mut open: Vec<NodeId> = Vec::new();
     open.push(parent);
@@ -57,7 +58,7 @@ fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
         }
         let end = rest.find('>').unwrap();
         let mut tag = rest.get(1..end).unwrap();
-        rest = rest.get(end + 1..).unwrap();
+        rest = rest.get(end.saturating_add(1)..).unwrap();
         if tag.starts_with("/") {
             open.pop();
             continue;
@@ -69,7 +70,7 @@ fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
         }
         let is_alone = tag.ends_with("/");
         if is_alone {
-            tag = tag.get(..tag.len() - 1).unwrap();
+            tag = tag.get(..tag.len().saturating_sub(1)).unwrap();
         }
         let name_end = tag.find(' ').unwrap_or(tag.len());
         let (prefix, local) = split_name(tag.get(..name_end).unwrap());
@@ -84,7 +85,7 @@ fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
                 attributes = attributes.get(2..).unwrap();
                 let end = attributes.find('\'').unwrap();
                 value = attributes.get(..end).unwrap();
-                attributes = attributes.get(end + 1..).unwrap();
+                attributes = attributes.get(end.saturating_add(1)..).unwrap();
             } else if attributes.starts_with("=") {
                 attributes = attributes.get(1..).unwrap();
                 let end = attributes.find(' ').unwrap_or(attributes.len());
@@ -103,6 +104,7 @@ fn fill(dom: &mut Dom, document: NodeId, parent: NodeId, markup: &str) {
 }
 
 #[partial]
+#[unconfined]
 fn tree_in(is_html: bool, mode: Mode, markup: &str) -> Tree {
     let mut dom = Dom::with_limit(4_000_000);
     let document = dom.create_document(is_html, b"text/html").ok().unwrap();
@@ -112,11 +114,13 @@ fn tree_in(is_html: bool, mode: Mode, markup: &str) -> Tree {
 }
 
 #[partial]
+#[unconfined]
 fn tree(markup: &str) -> Tree {
     tree_in(true, Mode::NoQuirks, markup)
 }
 
 #[partial]
+#[unconfined]
 fn by_id(dom: &Dom, root: NodeId, id: &str) -> NodeId {
     let wanted = crate::text::units(id);
     for element in dom.descendant_elements(root).ok().unwrap() {
@@ -128,6 +132,7 @@ fn by_id(dom: &Dom, root: NodeId, id: &str) -> NodeId {
 }
 
 #[partial]
+#[unconfined]
 fn id_of(dom: &Dom, element: NodeId) -> String {
     match dom.attribute_value(element, b"id").ok().unwrap() {
         Some(value) => String::from_utf16_lossy(value.as_slice()),
@@ -137,6 +142,7 @@ fn id_of(dom: &Dom, element: NodeId) -> String {
 
 /// The ids of these elements, with spaces between them.
 #[partial]
+#[unconfined]
 fn ids(dom: &Dom, elements: &[NodeId]) -> String {
     let mut out = String::new();
     for &element in elements {
@@ -149,6 +155,7 @@ fn ids(dom: &Dom, elements: &[NodeId]) -> String {
 }
 
 #[partial]
+#[unconfined]
 fn read(text: &str) -> Selectors {
     match Selectors::parse(text) {
         Ok(selectors) => selectors,
@@ -160,6 +167,7 @@ fn read(text: &str) -> Selectors {
 }
 
 #[partial]
+#[unconfined]
 fn found_with(tree: &Tree, state: &State, selectors: &Selectors, root: NodeId) -> String {
     let all = Finder::new(selectors, &tree.dom).with_state(state).all(root).ok().unwrap();
     let first = Finder::new(selectors, &tree.dom).with_state(state).first(root).ok().unwrap();
@@ -168,6 +176,7 @@ fn found_with(tree: &Tree, state: &State, selectors: &Selectors, root: NodeId) -
 }
 
 #[partial]
+#[unconfined]
 fn expect(tree: &Tree, text: &str, wanted: &str) {
     let got = found_with(tree, &State::new(), &read(text), tree.document);
     if got.as_str() != wanted {
@@ -183,6 +192,7 @@ const PAGE: &str = "<html id=h><div id=a class='x y'><p id=p1>1</p><p id=p2 clas
 
 #[test]
 #[partial]
+#[unconfined]
 fn names_ids_classes_and_attributes_match() {
     let t = tree(PAGE);
     expect(&t, "p", "p1 p2");
@@ -213,6 +223,7 @@ fn names_ids_classes_and_attributes_match() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn case_counts_as_the_document_says() {
     // Names have no case for HTML elements in an HTML document, nor have the values of some attributes.
     let markup = "<div id=a class=Big lang=EN title=T><svg:linearGradient id=g Lang=EN Box=1/><none:div id=n lang=EN/></div>";
@@ -242,6 +253,7 @@ fn case_counts_as_the_document_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn combinators_and_logic_match() {
     let t = tree(PAGE);
     expect(&t, "div p", "p1 p2");
@@ -269,6 +281,7 @@ fn combinators_and_logic_match() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn has_looks_down_and_ahead() {
     let t = tree(PAGE);
     expect(&t, "div:has(> .y)", "a");
@@ -292,6 +305,7 @@ fn has_looks_down_and_ahead() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn places_among_siblings_match() {
     let t = tree(PAGE);
     expect(&t, "li:nth-child(2n+1)", "l1 l3");
@@ -326,6 +340,7 @@ fn places_among_siblings_match() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn what_is_empty_has_no_text_and_no_elements() {
     let t = tree("<div id=r><a id=1></a><a id=2> \n\t</a><a id=3>x</a><a id=4><!-- --></a><a id=5><b id=6/></a></div>");
     expect(&t, ":empty", "1 2 4 6");
@@ -333,6 +348,7 @@ fn what_is_empty_has_no_text_and_no_elements() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn controls_match_as_html_says() {
     let t = tree(
         "<form id=o><fieldset id=f disabled><legend id=g><input id=i1/><fieldset id=f2><legend id=g2/><input id=i4/></fieldset></legend>\
@@ -363,6 +379,7 @@ fn controls_match_as_html_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn directions_match_as_html_says() {
     let t = tree(
         "<html id=h><div id=a dir=rtl><p id=b>x</p><p id=c dir=LTR>y</p><bdi id=d>\u{5E9}\u{5DC}</bdi><span id=e dir=auto>abc</span>\
@@ -383,6 +400,7 @@ fn directions_match_as_html_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn half_a_surrogate_pair_is_left_to_right() {
     let mut t = tree("<p id=a dir=auto/><p id=b dir=auto/>");
     let mut both: DomString = Vec::new();
@@ -401,6 +419,7 @@ fn half_a_surrogate_pair_is_left_to_right() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn headings_match_with_their_offsets() {
     let t = tree(
         "<h1 id=a/><h2 id=b/><p id=c/><section id=s headingoffset=1><h3 id=d/><div id=v headingoffset=' +7x' headingreset><h6 id=e/><h1 id=f/></div>\
@@ -415,6 +434,7 @@ fn headings_match_with_their_offsets() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn what_only_the_program_knows_is_in_the_state() {
     let t = tree(PAGE);
     let id = |name: &str| -> NodeId { by_id(&t.dom, t.document, name) };
@@ -454,6 +474,7 @@ fn links(dom: &Dom, document: NodeId) -> Option<Vec<NodeId>> {
 
 #[test]
 #[partial]
+#[unconfined]
 fn the_example_of_the_readme_finds_links() {
     let t = tree("<table><tr><th><a id=1 href=x/></th><td><a id=2 href=x/></td></tr><tr><td><b><a id=3 href=x/></b><a id=4/></td><td/></tr></table>");
     assert!(ids(&t.dom, links(&t.dom, t.document).unwrap().as_slice()).as_str() == "1 3");
@@ -463,6 +484,7 @@ fn the_example_of_the_readme_finds_links() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn scope_is_what_each_function_says() {
     let mut t = tree(PAGE);
     let (a, p1, u) = (by_id(&t.dom, t.document, "a"), by_id(&t.dom, t.document, "p1"), by_id(&t.dom, t.document, "u"));
@@ -507,6 +529,7 @@ fn scope_is_what_each_function_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn a_fragment_as_the_scope_is_no_element() {
     let mut t = tree("<html id=h/>");
     let fragment = t.dom.create_fragment(t.document).ok().unwrap();
@@ -536,6 +559,7 @@ fn a_fragment_as_the_scope_is_no_element() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn notes_do_not_outlive_their_scope() {
     let t = tree(PAGE);
     let elements = t.dom.descendant_elements(t.document).ok().unwrap();
@@ -561,6 +585,7 @@ fn notes_do_not_outlive_their_scope() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn pseudo_elements_match_only_one_by_one() {
     let t = tree(PAGE);
     let selectors = read("p::before, .y:after, em, #s::file-selector-button, ::before");
@@ -579,6 +604,7 @@ fn pseudo_elements_match_only_one_by_one() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn a_part_of_other_selectors_has_its_own_answer() {
     let t = tree(PAGE);
     let own = read("p:is(.q, .r), em:not(.a .b)");
@@ -607,6 +633,7 @@ fn a_part_of_other_selectors_has_its_own_answer() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn a_selector_can_be_taken_apart() {
     let selectors = read("svg|a#b.c[d|=e]:hover > :nth-last-child(2n+1 of f, g):is(h, ?, i):dir(rtl):heading(1, 2)::after, *".trim_start_matches("svg|"));
     assert!(selectors.len() == 2 && selectors.get(2).is_none() && selectors.iter().count() == 2);
@@ -638,6 +665,7 @@ fn a_selector_can_be_taken_apart() {
 // ---- Reading
 
 #[partial]
+#[unconfined]
 fn refused(text: &str, kind: SelectorErrorKind, at: usize) {
     match Selectors::parse(text) {
         Ok(_) => {
@@ -653,6 +681,7 @@ fn refused(text: &str, kind: SelectorErrorKind, at: usize) {
 
 #[test]
 #[partial]
+#[unconfined]
 fn what_is_no_selector_is_refused_with_its_place() {
     refused("", SelectorErrorKind::Empty, 0);
     refused("  ", SelectorErrorKind::Empty, 2);
@@ -712,6 +741,7 @@ fn what_is_no_selector_is_refused_with_its_place() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn mistakes_are_forgiven_where_the_standard_says() {
     for text in [":is(p, :bogus)", ":where(,)", ":is(::before, a)", ":has(:is(:has(*)))", ":is(:not(:is(a), ?), b)", ":where({}, (), ;!)", ":is()", ":is( )", ":not(:is())"] {
         assert!(read(text).has_forgiven());
@@ -733,6 +763,7 @@ fn mistakes_are_forgiven_where_the_standard_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn lists_can_be_in_each_other_to_a_limit() {
     let nested = |depth: usize| -> String {
         let mut text = String::new();
@@ -760,6 +791,7 @@ fn lists_can_be_in_each_other_to_a_limit() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn tokens_of_a_sheet_are_read_where_they_are() {
     let css = snip::Css::new("@media x { a > .b, i:bogus { } }").ok().unwrap();
     let mut places: Vec<(usize, usize)> = Vec::new();
@@ -777,7 +809,7 @@ fn tokens_of_a_sheet_are_read_where_they_are() {
         Err(error) => assert!(error.kind() == SelectorErrorKind::UnknownPseudoClass && error.at() == 20),
         Ok(_) => panic!("read"),
     }
-    assert!(Selectors::from_css(&css, start, start + 6, &Namespaces::new()).ok().unwrap().to_string().as_str() == "a > .b");
+    assert!(Selectors::from_css(&css, start, start.saturating_add(6), &Namespaces::new()).ok().unwrap().to_string().as_str() == "a > .b");
     // Numbers that are no part of the text, or go through a pair of brackets, are an error, at the place where the part begins.
     let of = |css: &snip::Css, start: usize, end: usize| -> Option<SelectorError> { Selectors::from_css(css, start, end, &Namespaces::new()).err() };
     let bad = |at: usize| -> Option<SelectorError> { Some(SelectorError::new(SelectorErrorKind::BadRange, at)) };
@@ -797,6 +829,7 @@ fn tokens_of_a_sheet_are_read_where_they_are() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn selectors_are_weighed() {
     let cases: [(&str, u32, u32, u32); 17] = [
         ("*", 0, 0, 0), ("li", 0, 0, 1), ("ul li.red", 0, 1, 2), ("#x a:hover", 1, 1, 1), (":is(#a, .b) p", 1, 0, 1), (":where(#a) p", 0, 0, 1),
@@ -817,6 +850,7 @@ fn selectors_are_weighed() {
 // ---- Writing
 
 #[partial]
+#[unconfined]
 fn written_with(text: &str, namespaces: &Namespaces) -> String {
     let once = Selectors::parse_with(text, namespaces).ok().unwrap().to_string();
     let twice = Selectors::parse_with(once.as_str(), namespaces).ok().unwrap().to_string();
@@ -828,6 +862,7 @@ fn written_with(text: &str, namespaces: &Namespaces) -> String {
 }
 
 #[partial]
+#[unconfined]
 fn writes(text: &str, wanted: &str) {
     let got = written_with(text, &Namespaces::new());
     if got.as_str() != wanted {
@@ -838,6 +873,7 @@ fn writes(text: &str, wanted: &str) {
 
 #[test]
 #[partial]
+#[unconfined]
 fn selectors_are_written_as_cssom_says() {
     writes("a>b+c~d  e,f", "a > b + c ~ d e, f");
     writes("*.a", ".a");
@@ -867,6 +903,7 @@ fn selectors_are_written_as_cssom_says() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn what_the_end_left_open_is_written_closed() {
     writes(":is((", ":is(())");
     writes(":is(p, (a", ":is(p, (a))");
@@ -881,6 +918,7 @@ fn what_the_end_left_open_is_written_closed() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn names_are_of_their_namespaces() {
     let t = tree("<div id=d u=1 x:u=2><svg:a id=g class=c/><x:a id=x class=c/><none:a id=n class=c/><a id=a class=c/></div>");
     let html = "http://www.w3.org/1999/xhtml";
@@ -940,6 +978,7 @@ fn names_are_of_their_namespaces() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn numbers_of_no_element_are_errors() {
     let mut t = tree("<p id=p>x</p>");
     let gone = t.dom.create_element(t.document, Namespace::Html, None, ascii(b"p")).ok().unwrap();
@@ -968,6 +1007,7 @@ fn numbers_of_no_element_are_errors() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn too_much_work_ends_a_finder() {
     let t = tree(PAGE);
     for text in ["p", "div p", "div:has(p) > p", ":dir(rtl)", "li:nth-child(1 of .y)", ":not(:is(a b))"] {
@@ -988,13 +1028,14 @@ fn too_much_work_ends_a_finder() {
             assert!(finder.closest(p1) == Err(FindError::TooMuchWork));
         }
         // The steps of all calls count together.
-        let mut finder = Finder::new(&selectors, &t.dom).with_max_steps(needed + 3);
+        let mut finder = Finder::new(&selectors, &t.dom).with_max_steps(needed.saturating_add(3));
         assert!(finder.all(t.document).is_ok() && finder.all(t.document).is_err());
     }
 }
 
 #[test]
 #[partial]
+#[unconfined]
 fn errors_say_what_is_wrong() {
     assert!(Selectors::parse("a:b").err().unwrap().to_string().as_str() == "an unknown pseudo-class");
     assert!(FindError::TooMuchWork.to_string().as_str() == "the search takes more steps than it may");
@@ -1013,15 +1054,17 @@ struct Dice {
 impl Dice {
     /// One of the numbers below `sides`.
     #[partial]
+    #[unconfined]
     fn roll(&mut self, sides: usize) -> usize {
         self.state = self.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        ((self.state >> 33) as usize) % sides
+        ((self.state >> 33) as usize).checked_rem(sides).unwrap()
     }
 
     #[partial]
+    #[unconfined]
     fn pick(&mut self, from: &[&'static str]) -> &'static str {
         let at = self.roll(from.len());
-        from[at]
+        *from.get(at).unwrap()
     }
 }
 
@@ -1034,6 +1077,7 @@ struct Naive<'a> {
 
 impl<'a> Naive<'a> {
     #[partial]
+    #[unconfined]
     fn siblings(&self, element: NodeId) -> Vec<NodeId> {
         match self.dom.parent(element).ok().unwrap() {
             Some(parent) => self.dom.element_children(parent).ok().unwrap(),
@@ -1047,72 +1091,92 @@ impl<'a> Naive<'a> {
 
     /// Whether `left` stands to `right` as the combinator says.
     #[partial]
+    #[unconfined]
     fn stand(&self, left: NodeId, combinator: Combinator, right: NodeId) -> bool {
         let siblings = self.siblings(right);
         let places = (siblings.iter().position(|&x| x == left), siblings.iter().position(|&x| x == right));
         match combinator {
             Combinator::Child => self.dom.parent(right).ok().unwrap() == Some(left),
             Combinator::Descendant => left != right && self.dom.is_inclusive_ancestor(left, right).ok().unwrap(),
-            Combinator::NextSibling => matches!(places, (Some(x), Some(y)) if x + 1 == y),
+            Combinator::NextSibling => matches!(places, (Some(x), Some(y)) if x.saturating_add(1) == y),
             Combinator::SubsequentSibling => matches!(places, (Some(x), Some(y)) if x < y),
         }
     }
 
     /// Whether the compounds up to number `at` match with the last of them at `element`.
     #[partial]
+    #[unconfined]
     fn up_to(&self, compounds: &[Compound<'_>], at: usize, element: NodeId, anchor: Option<NodeId>) -> bool {
-        if !self.compound(compounds[at], element) {
+        if !self.compound(*compounds.get(at).unwrap(), element) {
             return false;
         }
-        let combinator = compounds[at].combinator();
+        let combinator = compounds.get(at).unwrap().combinator();
         if at == 0 {
             return match anchor {
                 Some(anchor) => self.stand(anchor, combinator, element),
                 None => true,
             };
         }
-        self.elements.iter().any(|&left| self.stand(left, combinator, element) && self.up_to(compounds, at - 1, left, anchor))
+        self.elements.iter().any(|&left| self.stand(left, combinator, element) && self.up_to(compounds, at.saturating_sub(1), left, anchor))
     }
 
     #[partial]
+    #[unconfined]
     fn selector(&self, selector: Selector<'_>, element: NodeId) -> bool {
         let compounds = selector.compounds();
-        !compounds.is_empty() && self.up_to(compounds.as_slice(), compounds.len() - 1, element, None)
+        !compounds.is_empty() && self.up_to(compounds.as_slice(), compounds.len().saturating_sub(1), element, None)
     }
 
     #[partial]
+    #[unconfined]
     fn any(&self, list: List<'_>, element: NodeId) -> bool {
         list.selectors().iter().any(|&one| self.selector(one, element))
     }
 
     #[partial]
+    #[unconfined]
     fn compound(&self, compound: Compound<'_>, element: NodeId) -> bool {
         compound.parts().iter().all(|&part| self.part(part, element))
     }
 
     #[partial]
+    #[unconfined]
     fn part(&self, part: Part<'_>, element: NodeId) -> bool {
         let node = self.dom.element(element).ok().unwrap();
         let value = |name: &[u8]| -> String {
             let units = self.dom.attribute_value(element, name).ok().unwrap().unwrap_or(Vec::new());
             String::from_utf16_lossy(units.as_slice())
         };
-        let count = |from_end: bool, counts: &dyn Fn(NodeId) -> bool| -> i64 {
-            let siblings = self.siblings(element);
-            let mine = siblings.iter().position(|&x| x == element).unwrap();
-            siblings.iter().enumerate().filter(|&(at, &x)| (if from_end { at >= mine } else { at <= mine }) && counts(x)).count() as i64
+        // How many of `members` there are from the first sibling, or the last, to the element.
+        let siblings = self.siblings(element);
+        let mine = siblings.iter().position(|&x| x == element).unwrap();
+        let count = |from_end: bool, members: &[NodeId]| -> i64 {
+            let mut found: i64 = 0;
+            let mut at: usize = 0;
+            for sibling in siblings.iter() {
+                if (if from_end { at >= mine } else { at <= mine }) && members.contains(sibling) {
+                    found = found.saturating_add(1);
+                }
+                at = at.saturating_add(1);
+            }
+            found
         };
-        let is_type = |other: NodeId| -> bool { self.dom.element(other).ok().unwrap().local == node.local };
-        let everyone = |_: NodeId| -> bool { true };
+        let mut alike: Vec<NodeId> = Vec::new();
+        for &sibling in siblings.iter() {
+            if self.dom.element(sibling).ok().unwrap().local == node.local {
+                alike.push(sibling);
+            }
+        }
+        let (everyone, alike) = (siblings.as_slice(), alike.as_slice());
         match part.kind() {
             PartKind::Type(name) => node.local == crate::text::units(name),
             PartKind::Universal => true,
             PartKind::Id(name) => value(b"id").as_str() == name,
             PartKind::Class(name) => value(b"class").as_str().split(' ').any(|word| word == name),
             PartKind::PseudoClass(which) => match which {
-                PseudoClass::FirstChild => count(false, &everyone) == 1,
-                PseudoClass::LastChild => count(true, &everyone) == 1,
-                PseudoClass::OnlyOfType => count(true, &is_type) == 1 && count(false, &is_type) == 1,
+                PseudoClass::FirstChild => count(false, everyone) == 1,
+                PseudoClass::LastChild => count(true, everyone) == 1,
+                PseudoClass::OnlyOfType => count(true, alike) == 1 && count(false, alike) == 1,
                 PseudoClass::Empty => self.dom.children(element).ok().unwrap().is_empty(),
                 PseudoClass::Scope => self.scope == Some(element),
                 _ => panic!("another pseudo-class"),
@@ -1123,21 +1187,26 @@ impl<'a> Naive<'a> {
                         return false;
                     }
                 }
-                let is_in = |other: NodeId| -> bool { match of { Some(list) => self.any(list, other), None => true } };
+                let mut chosen: Vec<NodeId> = Vec::new();
+                for &sibling in siblings.iter() {
+                    if match of { Some(list) => self.any(list, sibling), None => true } {
+                        chosen.push(sibling);
+                    }
+                }
                 let place = match kind {
-                    NthKind::Child => count(false, &is_in),
-                    NthKind::LastChild => count(true, &is_in),
-                    NthKind::OfType => count(false, &is_type),
-                    NthKind::LastOfType => count(true, &is_type),
+                    NthKind::Child => count(false, chosen.as_slice()),
+                    NthKind::LastChild => count(true, chosen.as_slice()),
+                    NthKind::OfType => count(false, alike),
+                    NthKind::LastOfType => count(true, alike),
                 };
-                (0..100i64).any(|n| (a as i64) * n + (b as i64) == place)
+                (0..100i64).any(|n| (a as i64).saturating_mul(n).saturating_add(b as i64) == place)
             }
             PartKind::Selectors { kind, list } => match kind {
                 ListKind::Is | ListKind::Where => self.any(list, element),
                 ListKind::Not => !self.any(list, element),
                 ListKind::Has => list.selectors().iter().any(|one| {
                     let compounds = one.compounds();
-                    self.elements.iter().any(|&end| self.up_to(compounds.as_slice(), compounds.len() - 1, end, Some(element)))
+                    self.elements.iter().any(|&end| self.up_to(compounds.as_slice(), compounds.len().saturating_sub(1), end, Some(element)))
                 }),
             },
             _ => panic!("another part"),
@@ -1146,6 +1215,7 @@ impl<'a> Naive<'a> {
 }
 
 #[partial]
+#[unconfined]
 fn random_markup(dice: &mut Dice, size: usize) -> String {
     let mut out = String::new();
     let mut open: Vec<&'static str> = Vec::new();
@@ -1173,8 +1243,9 @@ fn random_markup(dice: &mut Dice, size: usize) -> String {
 }
 
 #[partial]
+#[unconfined]
 fn random_selector(dice: &mut Dice, depth: usize, is_in_has: bool, out: &mut String) {
-    let compounds = 1 + dice.roll(3);
+    let compounds = dice.roll(3).saturating_add(1);
     for at in 0..compounds {
         if at > 0 {
             out.push_str(dice.pick(&[" ", " > ", " + ", " ~ "]));
@@ -1203,10 +1274,10 @@ fn random_selector(dice: &mut Dice, depth: usize, is_in_has: bool, out: &mut Str
                         is_has = true;
                         dice.pick(&[":has(", ":has(> ", ":has(+ ", ":has(~ "])
                     });
-                    random_selector(dice, depth - 1, is_has, out);
+                    random_selector(dice, depth.saturating_sub(1), is_has, out);
                     if dice.roll(3) == 0 {
                         out.push_str(", ");
-                        random_selector(dice, depth - 1, is_has, out);
+                        random_selector(dice, depth.saturating_sub(1), is_has, out);
                     }
                     out.push(')');
                 }
@@ -1216,11 +1287,12 @@ fn random_selector(dice: &mut Dice, depth: usize, is_in_has: bool, out: &mut Str
 }
 
 #[partial]
+#[unconfined]
 fn compare_with_naive(seed: u64, rounds: usize) {
     let mut dice = Dice { state: seed };
     let mut hits: usize = 0;
     for round in 0..rounds {
-        let size = 3 + dice.roll(9);
+        let size = dice.roll(9).saturating_add(3);
         let markup = random_markup(&mut dice, size);
         let t = tree(markup.as_str());
         let elements = t.dom.descendant_elements(t.document).ok().unwrap();
@@ -1234,7 +1306,7 @@ fn compare_with_naive(seed: u64, rounds: usize) {
             let selectors = read(text.as_str());
             let again = read(selectors.to_string().as_str());
             assert!(again.to_string() == selectors.to_string());
-            let scope = elements[dice.roll(elements.len())];
+            let scope = *elements.get(dice.roll(elements.len())).unwrap();
             let naive = Naive { dom: &t.dom, scope: Some(scope), elements: elements.clone() };
             let mut kept = Finder::new(&selectors, &t.dom).with_scope(scope);
             let all = Finder::new(&again, &t.dom).with_scope(scope).all(t.document).ok().unwrap();
@@ -1246,7 +1318,7 @@ fn compare_with_naive(seed: u64, rounds: usize) {
                         let is_match = naive.selector(one, element);
                         wanted = wanted || is_match;
                         assert!(kept.matches_one(at, element) == Ok(is_match));
-                        at += 1;
+                        at = at.saturating_add(1);
                     }
                     let got = kept.matches(element);
                     let alone = Finder::new(&selectors, &t.dom).with_scope(scope).matches(element);
@@ -1255,7 +1327,7 @@ fn compare_with_naive(seed: u64, rounds: usize) {
                         panic!("another answer")
                     }
                     if wanted {
-                        hits += 1;
+                        hits = hits.saturating_add(1);
                     }
                 }
             }
@@ -1266,12 +1338,14 @@ fn compare_with_naive(seed: u64, rounds: usize) {
 
 #[test]
 #[partial]
+#[unconfined]
 fn random_selectors_match_what_the_standard_says() {
     compare_with_naive(1, 400);
 }
 
 #[test]
 #[partial]
+#[unconfined]
 fn other_random_selectors_match_what_the_standard_says() {
     compare_with_naive(77, 400);
 }
@@ -1279,6 +1353,7 @@ fn other_random_selectors_match_what_the_standard_says() {
 // ---- How the work grows
 
 #[partial]
+#[unconfined]
 fn repeated(before: &str, one: &str, count: usize, after: &str) -> String {
     let mut out = before.to_string();
     for _ in 0..count {
@@ -1289,6 +1364,7 @@ fn repeated(before: &str, one: &str, count: usize, after: &str) -> String {
 }
 
 #[partial]
+#[unconfined]
 fn steps_of(tree: &Tree, state: &State, selectors: &Selectors) -> u64 {
     let mut finder = Finder::new(selectors, &tree.dom).with_state(state);
     assert!(finder.all(tree.document).is_ok());
@@ -1297,6 +1373,7 @@ fn steps_of(tree: &Tree, state: &State, selectors: &Selectors) -> u64 {
 
 #[test]
 #[partial]
+#[unconfined]
 fn work_grows_with_the_tree_and_no_more() {
     let row = |count: usize| -> Tree { tree(repeated("<div id=r>", "<p class=x></p><b dir=auto>.</b>", count, "</div>").as_str()) };
     let bush = |count: usize| -> Tree {
@@ -1320,6 +1397,7 @@ fn work_grows_with_the_tree_and_no_more() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn work_grows_with_the_selector_and_no_more() {
     let chain = |depth: usize| -> Tree { tree(repeated(repeated("", "<a>", depth, "").as_str(), "</a>", depth, "").as_str()) };
     let deep = chain(250);
@@ -1337,6 +1415,7 @@ fn work_grows_with_the_selector_and_no_more() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn siblings_far_apart_are_found() {
     let t = tree(repeated("<div><i id=first></i>", "<p></p>", 6_000, "<p id=last></p></div>").as_str());
     let last = by_id(&t.dom, t.document, "last");
@@ -1347,6 +1426,7 @@ fn siblings_far_apart_are_found() {
 
 #[test]
 #[partial]
+#[unconfined]
 fn a_state_with_many_controls_is_looked_up() {
     let markup = |count: usize| -> Tree { tree(repeated("<div>", "<input type=checkbox/>", count, "</div>").as_str()) };
     for count in [100usize, 30_000] {
@@ -1360,6 +1440,6 @@ fn a_state_with_many_controls_is_looked_up() {
         let selectors = read(":checked");
         let mut finder = Finder::new(&selectors, &t.dom).with_state(&state);
         assert!(finder.all(t.document).ok().unwrap().len() == count / 2);
-        assert!(finder.steps() < (count as u64 + 1) * 10);
+        assert!(finder.steps() < (count as u64).saturating_add(1).saturating_mul(10));
     }
 }
