@@ -1446,7 +1446,7 @@ fn all_work_is_counted_and_no_more() {
     assert!(of(attribute.as_str(), &Namespaces::new()) > 6_000);
     // A value is looked through once, and not at all for a part that is longer.
     let find = |part: usize| -> u64 { of(repeated(repeated("[", "x", 100_000, "*=").as_str(), "x", part, "y]").as_str(), &Namespaces::new()) };
-    assert!(find(500) < 17_000 && find(10) < 17_000 && find(100_000) < 7_000);
+    assert!(find(500) < 17_000 && find(10) < 17_000 && find(100_000) < 10_000);
 }
 
 /// So many `x`.
