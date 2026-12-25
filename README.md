@@ -161,13 +161,13 @@ A step is about one look at one element, by one simple selector or one combinato
 
 | Selector | Time |
 |---|---|
-| `.x`; `* > *`; `q * * * * * * * *` | 11 ms; 26 ms; 36 ms |
-| `:nth-child(odd)`; `:nth-child(2n of .x)` | 14 ms; 29 ms |
-| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 27 ms; 22 ms |
-| `:is(:is(:is(:is(* *) *) *) *) *` | 61 ms |
+| `.x`; `* > *`; `q * * * * * * * *` | 11 ms; 27 ms; 36 ms |
+| `:nth-child(odd)`; `:nth-child(2n of .x)` | 15 ms; 31 ms |
+| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 30 ms; 19 ms |
+| `:is(:is(:is(:is(* *) *) *) *) *` | 57 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
-- **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 180 bytes for each simple one.
+- **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 170 bytes for each simple one.
 - **`MAX_NESTING`:** 32 lists of selectors in each other. One more is an error, which `:is()` forgives. nest's own limit on depth is 256.
 
 ## What is proved
