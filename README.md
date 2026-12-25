@@ -144,7 +144,7 @@ What `:scope` is, unless `with_scope` says it for all calls:
 
 ## Time and memory
 
-A step is about one look at one element, by one simple selector or one combinator, or 16 characters of an attribute compared. It took 8 to 40 ns on one ordinary machine.
+A step is about one look at one element, by one simple selector or one combinator, or 16 characters of an attribute compared. It took 7 to 40 ns on one ordinary machine.
 
 - **All calls of one `Finder` together** take steps as the size of the tree times that of its selectors, attributes and text included. So keep one as long as the tree stays as it is; it borrows the tree, so it cannot outlive a change.
 - **But for selectors with `:scope`** and without `with_scope`: there `matches` and `closest` mean something else for each element, and so the bound is for each call. It is so for `all` and `first` with another root, too.
@@ -159,10 +159,10 @@ A step is about one look at one element, by one simple selector or one combinato
 
 | Selector | Time |
 |---|---|
-| `.x`; `* > *`; `q * * * * * * * *` | 13 ms; 44 ms; 39 ms |
-| `:nth-child(odd)`; `:nth-child(2n of .x)` | 15 ms; 29 ms |
-| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 30 ms; 22 ms |
-| `:is(:is(:is(:is(* *) *) *) *) *` | 56 ms |
+| `.x`; `* > *`; `q * * * * * * * *` | 11 ms; 26 ms; 36 ms |
+| `:nth-child(odd)`; `:nth-child(2n of .x)` | 14 ms; 29 ms |
+| `:has(q)`; `:not(:has(q)) :not(:has(~ q))` | 27 ms; 22 ms |
+| `:is(:is(:is(:is(* *) *) *) *) *` | 61 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
 - **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. A selector takes about 180 bytes for each simple one.
