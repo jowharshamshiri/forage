@@ -1502,14 +1502,26 @@ fn work_grows_with_the_selector_and_no_more() {
 #[unconfined]
 fn all_work_is_counted_and_no_more() {
     let t = tree(repeated("<div>", "<a></a>", 100, "</div>").as_str());
-    let steps = |text: &str| -> u64 { steps_of(&t, &State::new(), &read(text)) };
+    // A finder for each question, so none is spared by what is noted of others.
+    let steps = |text: &str| -> u64 { steps_of_each(&t, text) };
     // What was forgiven, and what is empty, is passed over too.
     assert!(steps(repeated("*:is(?", ",?", 10_000, ")").as_str()) > 200_000);
     assert!(steps(repeated("*:is(a b", ",?", 10_000, ")").as_str()) > 200_000);
     // Each of these is met twice in some 50 questions: as a part of the last compound, and as a list. A list in a list is not asked of an element alone.
-    assert!(steps(repeated("*", ":not(:is())", 5_000, "").as_str()) > 2_000_000);
+    assert!(steps(repeated("*", ":not(:is())", 5_000, "").as_str()) > 2_500_000);
     // One that is, is passed over in each question.
     assert!(steps(repeated("*", ":not(?)", 0, ":not(q)").as_str()) > 300 && steps(repeated("*", ":not(q)", 10_000, "").as_str()) > 2_000_000);
+    // So is what is no element: beside an element, among the siblings that `:has()` needs, and below the root of a search.
+    let sparse = tree(repeated(repeated("<div>", "<!---->", 1_000, "<a></a>").as_str(), "<!---->", 1_000, "</div>").as_str());
+    let alone = *sparse.dom.descendant_elements(sparse.document).ok().unwrap().last().unwrap();
+    let asked = |text: &str| -> u64 {
+        let selectors = read(text);
+        let mut finder = Finder::new(&selectors, &sparse.dom);
+        assert!(finder.matches_one(0, alone).is_ok());
+        finder.steps()
+    };
+    assert!(asked(":first-child") > 1_000 && asked(":last-child") > 1_000 && asked("a:has(+ b)") > 2_000);
+    assert!(steps_of(&sparse, &State::new(), &read("q")) > 2_000);
     // Long names and addresses are compared.
     let long = repeated("urn:", "x", 100_000, "");
     let name = repeated("", "x", 100_000, "");
@@ -1597,6 +1609,71 @@ fn what_walks_leave_out_is_noted_once_they_are_long() {
             eprintln!("{text}: {few}, then {many}");
             panic!("it grows with more than the tree")
         }
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn what_is_no_element_is_not_passed_over_for_each_question() {
+    // As many comments as items: before and behind the list, or in it, before its first item. Or a long attribute.
+    let beside = |count: usize| -> Tree {
+        let list = repeated(repeated("<div><a></a>", "<!---->", count, "<ul>").as_str(), "<li></li>", count, "</ul>");
+        tree(repeated(list.as_str(), "<!---->", count, "</div>").as_str())
+    };
+    let within = |count: usize| -> Tree {
+        let list = repeated("<div>", "<!---->", count, "<ul>");
+        tree(repeated(repeated(list.as_str(), "<!---->", count, "").as_str(), "<li></li>", count, "</ul></div>").as_str())
+    };
+    let long = |count: usize| -> Tree {
+        let list = repeated("<div><ul class='", "x", count.saturating_mul(8), "'>");
+        tree(repeated(list.as_str(), "<li></li>", count, "</ul></div>").as_str())
+    };
+    let cases = [
+        (beside(2_000), beside(20_000), ["ul:last-child li", "a + ul li", "ul:last-child", "ul:not(:has(b)):last-child > li"]),
+        (within(2_000), within(20_000), ["ul:first-child > li", "ul:not(:empty) li", ":empty", "ul:only-child > li:not(:has(b))"]),
+        (long(2_000), long(20_000), [".x li", "[class*=xy] li", ".x", "[class=x]:not(:has(b)) > li"]),
+    ];
+    for (small, large, texts) in cases {
+        for text in texts {
+            let selectors = read(text);
+            let steps = |t: &Tree| -> u64 {
+                let mut finder = Finder::new(&selectors, &t.dom);
+                for element in t.dom.descendant_elements(t.document).ok().unwrap() {
+                    // One selector asks of the list for each item, and `closest` for the others.
+                    if finder.matches_one(0, element).is_err() || finder.closest(element).is_err() {
+                        return u64::MAX;
+                    }
+                }
+                finder.steps()
+            };
+            let (few, many) = (steps(&small), steps(&large));
+            if many > few.saturating_mul(12) {
+                eprintln!("{text}: {few}, then {many}");
+                panic!("it passes over the same nodes again")
+            }
+        }
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn each_compound_that_is_tried_is_counted() {
+    let deep = tree(repeated(repeated("", "<a>", 250, "").as_str(), "</a>", 250, "").as_str());
+    let last = *deep.dom.descendant_elements(deep.document).ok().unwrap().last().unwrap();
+    let steps = |text: &str| -> u64 {
+        let selectors = read(text);
+        let mut finder = Finder::new(&selectors, &deep.dom);
+        assert!(finder.matches_one(0, last) == Ok(false));
+        finder.steps()
+    };
+    // One more waits at each of 62 ancestors, and then all 63 at each of the others.
+    let all = steps(repeated("q ", "* ", 62, "*").as_str());
+    let few = steps("q > * > *");
+    if all < 13_000 || few > 20 {
+        eprintln!("{all} and {few}");
+        panic!("work is not counted")
     }
 }
 

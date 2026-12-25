@@ -229,8 +229,8 @@ mutant notes-one random_selectors_match_what_the_standard_says find.rt '        
                             return' '                        if true {
                             return'
 mutant notes-any random_selectors_match_what_the_standard_says find.rt '                any.join(&found);' ''
-mutant notes-never work_grows_with_the_tree_and_no_more find.rt 'if !complex.needs.all && spent <= self.dom.live() {' 'if !complex.needs.all {'
-mutant notes-spent work_grows_with_the_tree_and_no_more find.rt '            self.notes().spent.insert(selector, spent.saturating_add(region.len()));' ''
+mutant notes-never work_grows_with_the_tree_and_no_more find.rt 'if spent <= nodes {' 'if true {'
+mutant notes-spent work_grows_with_the_tree_and_no_more find.rt '                    self.notes().spent.insert(selector, spent.saturating_add(steps));' ''
 mutant scope-matches scope_is_what_each_function_says find.rt '        let scope = self.scope_or(Scope::Element(element))?;
         self.is_any(element, scope)' '        let scope = self.scope_or(Scope::Root)?;
         self.is_any(element, scope)'
@@ -296,14 +296,23 @@ mutant count-address all_work_is_counted_and_no_more facts.rt '        if one.le
 mutant count-attribute all_work_is_counted_and_no_more facts.rt '                meter.spend(units_steps(name.units.len()))?;
                 let has_name' '                let has_name'
 mutant count-search all_work_is_counted_and_no_more facts.rt 'let is_search = *test == AttributeTest::Substring && value.units.len() <= found.value.len();' 'let is_search = *test == AttributeTest::Substring;'
+mutant count-before all_work_is_counted_and_no_more facts.rt '    for &sibling in before.iter().rev() {
+        meter.spend(1)?;' '    for &sibling in before.iter().rev() {'
+mutant count-behind all_work_is_counted_and_no_more facts.rt '    for &sibling in behind.iter() {
+        meter.spend(1)?;' '    for &sibling in behind.iter() {'
+mutant count-children all_work_is_counted_and_no_more find.rt '                self.meter.spend(self.dom.children(parent)?.len())?;
+' ''
+mutant count-below all_work_is_counted_and_no_more find.rt '        self.meter.spend(nodes.len())?;
+' ''
+mutant long-by-element what_is_no_element_is_not_passed_over_for_each_question find.rt 'if steps > SHORT {' 'if false {'
 mutant search-borders parts_are_found_in_a_text_as_by_trying_everything text.rt '        borders.push(length);' '        borders.push(0);'
 mutant search-case parts_are_found_in_a_text_as_by_trying_everything text.rt '(any_case && lower_unit(wanted) == lower_unit(unit))' 'false'
 mutant address-once a_long_address_is_kept_once parse.rt 'compound.default = Some(namespace.clone());' 'compound.default = Some(Known { number: namespace.number, namespace: std::sync::Arc::new((*namespace.namespace).clone()) });'
 mutant address-number names_are_of_their_namespaces namespaces.rt 'number: self.addresses.len().saturating_add(1),' 'number: 1,'
 mutant part-top a_part_of_other_selectors_has_its_own_answer parse.rt '                data.top = top;' '                data.top = 0;'
-mutant walk-nearest-up combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << index);' '                    matched = matched | (1u64 << index);
+mutant walk-nearest-up combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << (index % 64));' '                    matched = matched | (1u64 << (index % 64));
                     up_any = up_any & !matched;'
-mutant walk-nearest-left combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << index);' '                    matched = matched | (1u64 << index);
+mutant walk-nearest-left combinators_of_all_kinds_match_among_equal_siblings find.rt '                    matched = matched | (1u64 << (index % 64));' '                    matched = matched | (1u64 << (index % 64));
                     left_any = left_any & !matched;'
 mutant walk-next-stays combinators_of_all_kinds_match_among_equal_siblings find.rt '            left_next = 0;
 ' ''
@@ -311,8 +320,8 @@ mutant walk-parent-stays combinators_of_all_kinds_match_among_equal_siblings fin
 ' ''
 mutant walk-left-above combinators_of_all_kinds_match_among_equal_siblings find.rt '                left_any = 0;
 ' ''
-mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && spent' 'if false && spent'
-mutant walk-uncounted what_walks_leave_out_is_noted_once_they_are_long find.rt 'if self.walked <= self.dom.live() {' 'if true {'
+mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && !matches' 'if false && !matches'
+mutant walk-uncounted what_walks_leave_out_is_noted_once_they_are_long find.rt 'if self.long <= nodes {' 'if true {'
 mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt ' && !matches!(scope, Scope::Virtual(_)) {' ' {'
 mutant plain-not combinators_and_logic_match find.rt '!= (*kind == ListKind::Not),' '!= false,'
 mutant plain-compounds random_selectors_match_what_the_standard_says parse.rt 'if complex.end.saturating_sub(complex.start) > 1 {' 'if false {'
