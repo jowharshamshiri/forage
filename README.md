@@ -107,7 +107,8 @@ pub const MAX_STEPS: u64 = 268_435_456;
 - **`:visited`** is valid and matches nothing, and each link is a `:link`: what a user has visited is not to be told.
 - **From a style sheet:** `from_css` reads the tokens of a [snip](https://github.com/jowharshamshiri/snip) text between two numbers, such as `rule.prelude().indices()`. If the text has no such part, or a bracket is opened in it and closed
   behind it, the error is `BadRange`. Places in errors are bytes from the start of that text.
-- **Taking apart:** `compounds` and `parts` go down to simple selectors, for programs that sort rules by what they ask for. One that was left out has no compounds.
+- **Taking apart:** `compounds` and `parts` go down to simple selectors, for programs that sort rules by what they ask for. One that was left out has no compounds. That a default namespace holds for a compound without a name is not among its parts: with one, `.a` matches
+  an element of another namespace part by part, and not as a whole. Ask `matches_one` for the answer.
 - **Specificity** compares as numbers do. `:is()`, `:not()` and `:has()` weigh as the heaviest in them, and `:where()` nothing.
 
 ## Finding
@@ -144,7 +145,7 @@ What `:scope` is, unless `with_scope` says it for all calls:
 
 ## Time and memory
 
-A step is about one look at one element, by one simple selector or one combinator, or 16 characters of an attribute compared. It took 7 to 40 ns on one ordinary machine.
+A step is about one look at one element, by one simple selector or one combinator, or 16 characters of a name, an address or a value compared, 4 where `*=` looks for a part. It took 2 to 40 ns on one ordinary machine.
 
 - **All calls of one `Finder` together** take steps as the size of the tree times that of its selectors, attributes and text included. So keep one as long as the tree stays as it is; it borrows the tree, so it cannot outlive a change.
 - **But for selectors with `:scope`** and without `with_scope`: there `matches` and `closest` mean something else for each element, and so the bound is for each call. It is so for `all` and `first` with another root, too.
@@ -152,6 +153,7 @@ A step is about one look at one element, by one simple selector or one combinato
   children of a `fieldset` and the text below a `dir=auto`. For many elements, ask a `Finder` with `:disabled` or `:dir(rtl)`.
 - **Not covered: `matches_part`** for a part with selectors as its argument, such as `:has()` or `:nth-child(… of …)`. Each call takes steps as the whole tree times the selector that the part is in, and keeps nothing: asked of every element, that is a square. For all other
   parts it is one look at the element. For many elements, read the part as a selector of its own and ask a `Finder` with that.
+- **`:enabled` and `:disabled` on an `option` or `optgroup`** look at its ancestors up to the `select`, at most 256, for each one anew.
 - **One question** about one element mostly costs its ancestors and no more: the last compound refuses most, and only `+`, `~`, `of` and `:has()` look further.
 - **The limit** is `MAX_STEPS` for each `Finder`, some seconds of work, or what `with_max_steps` says. `steps` tells how many it took.
 
@@ -165,7 +167,7 @@ A step is about one look at one element, by one simple selector or one combinato
 | `:is(:is(:is(:is(* *) *) *) *) *` | 61 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
-- **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. A selector takes about 180 bytes for each simple one.
+- **Memory:** a `Finder` that has looked at a whole tree keeps about 75 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 180 bytes for each simple one.
 - **`MAX_NESTING`:** 32 lists of selectors in each other. One more is an error, which `:is()` forgives. nest's own limit on depth is 256.
 
 ## What is proved
@@ -187,7 +189,7 @@ A step is about one look at one element, by one simple selector or one combinato
 - The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 141 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 151 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.

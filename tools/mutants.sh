@@ -68,11 +68,11 @@ mutant after-element what_is_no_selector_is_refused_with_its_place parse.rt '   
 mutant element-inside what_is_no_selector_is_refused_with_its_place parse.rt 'if job.role != Role::Whole {' 'if false {'
 mutant type-later what_is_no_selector_is_refused_with_its_place parse.rt 'if begins && (is_name_at(tokens, at) || token.is_delim('"'"'|'"'"')) {' 'if is_name_at(tokens, at) || token.is_delim('"'"'|'"'"') {'
 mutant hash-no-id what_is_no_selector_is_refused_with_its_place parse.rt 'Kind::Hash if token.is_id() =>' 'Kind::Hash =>'
-mutant empty-prefix selectors_are_written_as_cssom_says parse.rt 'return Ok(Some((Space::Of(Namespace::None), Shown::Empty, one)));' 'return Ok(Some((Space::Any, Shown::Any, one)));'
-mutant prefix-last names_are_of_their_namespaces namespaces.rt '                found = Some(namespace);' '                if found.is_none() {
-                    found = Some(namespace);
-                }'
-mutant prefix-default names_are_of_their_namespaces parse.rt '(Space::Of(namespace), Some(default)) => namespace == default,' '(Space::Of(_), Some(_)) => false,'
+mutant empty-prefix selectors_are_written_as_cssom_says parse.rt 'Ok(Some((Space::Of(Known::none()), Shown::Empty, one)))' 'Ok(Some((Space::Any, Shown::Any, one)))'
+mutant prefix-last names_are_of_their_namespaces namespaces.rt '        self.prefixes.insert(prefix.to_string(), known);' '        if self.find(prefix).is_none() {
+            self.prefixes.insert(prefix.to_string(), known);
+        }'
+mutant prefix-default names_are_of_their_namespaces parse.rt '(Space::Of(namespace), Some(default)) => namespace.number == default.number,' '(Space::Of(_), Some(_)) => false,'
 mutant default-name names_are_of_their_namespaces parse.rt '                    Some(namespace) => Space::Of(namespace.clone()),
                     None => Space::Any,' '                    Some(_) => Space::Any,
                     None => Space::Any,'
@@ -148,7 +148,15 @@ mutant dash-only names_ids_classes_and_attributes_match facts.rt '(value.get(par
 mutant prefix-empty names_ids_classes_and_attributes_match facts.rt 'AttributeTest::Prefix => !part.is_empty() &&' 'AttributeTest::Prefix =>'
 mutant suffix-empty names_ids_classes_and_attributes_match facts.rt 'Some(start) => !part.is_empty() &&' 'Some(start) =>'
 mutant substring-empty names_ids_classes_and_attributes_match facts.rt 'AttributeTest::Substring => !part.is_empty() &&' 'AttributeTest::Substring =>'
-mutant substring-end names_ids_classes_and_attributes_match text.rt 'for start in 0..last.saturating_add(1) {' 'for start in 0..last {'
+mutant substring-end names_ids_classes_and_attributes_match text.rt '        if length == part.len() {
+            return true;
+        }
+    }
+    part.is_empty()' '        if length == part.len().saturating_add(1) {
+            return true;
+        }
+    }
+    part.is_empty()'
 mutant nth-negative places_among_siblings_match facts.rt 'left == 0 && n >= 0' 'left == 0'
 mutant nth-zero places_among_siblings_match facts.rt '        return rest == 0;' '        return true;'
 mutant spot-text places_among_siblings_match facts.rt '            spots.push(ALONE);
@@ -217,12 +225,12 @@ mutant notes-scope notes_do_not_outlive_their_scope find.rt 'if self.selectors.h
 mutant notes-scope-noted notes_do_not_outlive_their_scope find.rt '        self.noted_scope = scope;
 ' ''
 mutant notes-has-scope notes_do_not_outlive_their_scope parse.rt '                        self.out.has_scope = true;' ''
-mutant notes-one random_selectors_match_what_the_standard_says find.rt '                    if !is_own {
-                        return' '                    if true {
-                        return'
+mutant notes-one random_selectors_match_what_the_standard_says find.rt '                        if !is_own {
+                            return' '                        if true {
+                            return'
 mutant notes-any random_selectors_match_what_the_standard_says find.rt '                any.join(&found);' ''
 mutant notes-never work_grows_with_the_tree_and_no_more find.rt 'if !complex.needs.all && spent <= self.dom.live() {' 'if !complex.needs.all {'
-mutant notes-spent work_grows_with_the_tree_and_no_more find.rt '            self.notes.spent.insert(selector, spent.saturating_add(region.len()));' ''
+mutant notes-spent work_grows_with_the_tree_and_no_more find.rt '            self.notes().spent.insert(selector, spent.saturating_add(region.len()));' ''
 mutant scope-matches scope_is_what_each_function_says find.rt '        let scope = self.scope_or(Scope::Element(element))?;
         self.is_any(element, scope)' '        let scope = self.scope_or(Scope::Root)?;
         self.is_any(element, scope)'
@@ -260,9 +268,9 @@ mutant one-too-large pseudo_elements_match_only_one_by_one find.rt '            
         }
         self.note_scope(scope);
         self.ask(selector, element, scope, true)'
-mutant part-own a_part_of_other_selectors_has_its_own_answer find.rt 'let verdicts = self.verdicts(part.selectors, complex.lists.as_slice(), &region, scope)?;' 'let verdicts = self.verdicts(self.selectors, complex.lists.as_slice(), &region, scope)?;'
-mutant default-asked names_are_of_their_namespaces find.rt 'Some(namespace) => Ok(self.dom.element(element)?.namespace == *namespace),' 'Some(_) => Ok(true),'
-mutant default-column names_are_of_their_namespaces find.rt 'is_match = sight.dom.element(entry.id)?.namespace == *namespace;' 'is_match = true;'
+mutant part-own a_part_of_other_selectors_has_its_own_answer find.rt 'let verdicts = self.verdicts(part.selectors, lists, &region, scope)?;' 'let verdicts = self.verdicts(self.selectors, lists, &region, scope)?;'
+mutant default-asked names_are_of_their_namespaces find.rt 'Some(namespace) => facts::is_namespace(&mut self.meter, namespace, &self.dom.element(element)?.namespace),' 'Some(_) => Ok(true),'
+mutant default-column names_are_of_their_namespaces find.rt 'is_match = facts::is_namespace(meter, namespace, &sight.dom.element(entry.id)?.namespace)?;' 'is_match = namespace.number > 0;'
 mutant limit-once too_much_work_ends_a_finder facts.rt 'if self.spent > self.limit { Err(FindError::TooMuchWork) } else { Ok(()) }' 'if self.spent > self.limit { self.spent = 0; Err(FindError::TooMuchWork) } else { Ok(()) }'
 mutant not-element numbers_of_no_element_are_errors find.rt '    fn is_any(&mut self, element: NodeId, scope: Scope) -> Result<bool, FindError> {
         self.meter.spend(1)?;
@@ -278,6 +286,22 @@ mutant from-css-end tokens_of_a_sheet_are_read_where_they_are parse.rt 'let valu
 mutant from-css-order tokens_of_a_sheet_are_read_where_they_are parse.rt 'if start > end || end > css.len() {' 'if end > css.len() {'
 mutant from-css-past tokens_of_a_sheet_are_read_where_they_are parse.rt 'if start > end || end > css.len() {' 'if start > end {'
 mutant from-css-bracket tokens_of_a_sheet_are_read_where_they_are parse.rt 'if token.whole().indices().1 > end {' 'if false {'
+mutant count-items all_work_is_counted_and_no_more find.rt '        for place in list.start..list.end {
+            meter.spend(1)?;' '        for place in list.start..list.end {'
+mutant count-lists all_work_is_counted_and_no_more find.rt '        meter.spend((region.len() / 8).saturating_add(1))?;
+' ''
+mutant count-address all_work_is_counted_and_no_more facts.rt '        if one.len() == other.len() {
+            meter.spend(units_steps(one.len()))?;
+        }' '        let _ = (one, other);'
+mutant count-attribute all_work_is_counted_and_no_more facts.rt '                meter.spend(units_steps(name.units.len()))?;
+                let has_name' '                let has_name'
+mutant count-search all_work_is_counted_and_no_more facts.rt 'let is_search = *test == AttributeTest::Substring && value.units.len() <= found.value.len();' 'let is_search = *test == AttributeTest::Substring;'
+mutant search-borders parts_are_found_in_a_text_as_by_trying_everything text.rt '        borders.push(length);' '        borders.push(0);'
+mutant search-case parts_are_found_in_a_text_as_by_trying_everything text.rt '(any_case && lower_unit(wanted) == lower_unit(unit))' 'false'
+mutant address-once a_long_address_is_kept_once parse.rt 'compound.default = Some(namespace.clone());' 'compound.default = Some(Known { number: namespace.number, namespace: std::sync::Arc::new((*namespace.namespace).clone()) });'
+mutant address-number names_are_of_their_namespaces namespaces.rt 'number: self.addresses.len().saturating_add(1),' 'number: 1,'
+mutant part-top a_part_of_other_selectors_has_its_own_answer parse.rt '                data.top = top;' '                data.top = 0;'
+
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?
 (cd "$work" && "$root/tools/bazel.sh" shutdown)

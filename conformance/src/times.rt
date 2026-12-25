@@ -4,7 +4,7 @@
 //! Trees and selectors that make work grow, each at two sizes.
 
 use crate::tree::units;
-use forage::{Finder, Selectors, State};
+use forage::{Finder, Namespaces, Selectors, State};
 use nest::name::Namespace;
 use nest::node::{Attribute, Dom, NodeId};
 use std::time::Instant;
@@ -124,9 +124,140 @@ fn weigh() {
     println!("a selector takes {:.0} bytes for each of {} classes", (memory() - before) / 1_000_000.0, selectors.get(0).expect("one").specificity().classes());
 }
 
+/// Work and memory that a long list, a long name or a long address makes, at two sizes: how long it took, with the steps that were counted.
+pub fn long() -> bool {
+    let mut is_right = true;
+    let mut show = |what: &str, took: [(f64, u64); 2]| {
+        let [(few, _), (many, steps)] = took;
+        let nanoseconds = if steps == 0 { 0.0 } else { many * 1_000_000.0 / steps as f64 };
+        // Work that no step counts has a step that takes long.
+        let is_bad = is_steep(few, many) || (many > 5.0 && nanoseconds > 200.0);
+        println!("{what}: {few:.2}, {many:.2} ms, {steps} steps, {nanoseconds:.1} ns{}", if is_bad { "  BAD" } else { "" });
+        is_right = is_right && !is_bad;
+    };
+    let (dom, document, state) = page("page", 1_000);
+    for (what, one, after) in [("*:is(?,…)", ",?", ")"), ("*:is():is()…", ":is()", "")] {
+        show(what, [2_000, 20_000].map(|count| {
+            let text = if after == ")" { format!("*:is(?{})", one.repeat(count)) } else { format!("*{}", one.repeat(count)) };
+            time(&Selectors::parse(&text).expect(what), &dom, document, &state)
+        }));
+    }
+    // A part of the last of many selectors.
+    show("matches_part", [2_000, 20_000].map(|count| {
+        let selectors = Selectors::parse(&format!("{}:is(b)", ":is(a),".repeat(count))).expect("selectors");
+        let part = selectors.get(count).expect("the last").compounds()[0].parts()[0];
+        let element = dom.document_element(document).expect("an answer").expect("an element");
+        let start = Instant::now();
+        let mut finder = Finder::new(&selectors, &dom);
+        for _ in 0..100 {
+            finder.matches_part(part, element).expect("an answer");
+        }
+        (start.elapsed().as_secs_f64() * 1000.0, finder.steps())
+    }));
+    for (what, value, part) in [("[a*=…], the part is longer", 1_000, 100_000), ("[a*=…], the value is longer", 100_000, 50), ("[a*=…], half the value", 20_000, 10_000)] {
+        show(what, [1, 10].map(|times| {
+            let mut dom = Dom::new();
+            let document = dom.create_document(true, b"text/html").expect("a document");
+            let root = add(&mut dom, document, document, "html", &[]);
+            for _ in 0..10 {
+                add(&mut dom, document, root, "a", &[("a", &"x".repeat(value * times))]);
+            }
+            time(&Selectors::parse(&format!("[a*={}y]", "x".repeat(part * times))).expect(what), &dom, document, &State::new())
+        }));
+    }
+    // A name of attributes, and an address, as long as the size.
+    show("a long name of attributes", [100_000, 1_000_000].map(|size| {
+        let mut dom = Dom::new();
+        let document = dom.create_document(true, b"text/html").expect("a document");
+        let root = add(&mut dom, document, document, "html", &[]);
+        for _ in 0..100 {
+            add(&mut dom, document, root, "a", &[(&"x".repeat(size), "")]);
+        }
+        time(&Selectors::parse(&format!("[{}]", "x".repeat(size))).expect("a selector"), &dom, document, &State::new())
+    }));
+    show("a long address of names", [10_000, 100_000].map(|size| {
+        let url = format!("urn:{}", "x".repeat(size));
+        let mut dom = Dom::new();
+        let document = dom.create_document(false, b"text/xml").expect("a document");
+        let root = add(&mut dom, document, document, "html", &[]);
+        for _ in 0..100 {
+            let element = dom.create_element(document, Namespace::Other(units(&url)), None, units("a")).expect("an element");
+            dom.insert(element, root, None, true).expect("in its place");
+        }
+        let selectors = Selectors::parse_with("a, .b, x|a", &Namespaces::new().with_default(&url).with("x", &url)).expect("selectors");
+        time(&selectors, &dom, document, &State::new())
+    }));
+    // Reading: each name with a prefix of its own, and many names of one long address.
+    for (what, sizes) in [("prefixes", [2_000usize, 20_000]), ("names of a long address", [200, 2_000])] {
+        let took = sizes.map(|size| {
+            let mut namespaces = Namespaces::new();
+            let mut text = "a.b".to_string();
+            if what == "prefixes" {
+                for at in 0..size {
+                    namespaces = namespaces.with(&format!("p{at}"), "urn:x");
+                    text.push_str(&format!(" p{at}|a"));
+                }
+            } else {
+                let url = format!("urn:{}", "x".repeat(100_000));
+                namespaces = namespaces.with_default(&url).with("p", &url);
+                text.push_str(&" a .b p|c".repeat(size));
+            }
+            let before = memory();
+            let start = Instant::now();
+            let selectors = Selectors::parse_with(&text, &namespaces).expect(what);
+            let took = start.elapsed().as_secs_f64() * 1000.0;
+            (took, (memory() - before) / selectors.len() as f64)
+        });
+        let is_bad = is_steep(took[0].0, took[1].0) || took[1].1 > 50_000_000.0;
+        println!("{what}: read in {:.2}, {:.2} ms, {:.0} kB{}", took[0].0, took[1].0, took[1].1 / 1000.0, if is_bad { "  BAD" } else { "" });
+        is_right = is_right && !is_bad;
+    }
+    is_right
+}
+
+/// What one question costs, over 100,000 elements: with a new `Finder` for each, and with one for all.
+pub fn costs() -> bool {
+    let mut dom = Dom::with_limit(usize::MAX);
+    let document = dom.create_document(true, b"text/html").expect("a document");
+    let mut level = vec![add(&mut dom, document, document, "html", &[])];
+    let mut elements = level.clone();
+    while elements.len() < 100_000 {
+        let mut next = Vec::new();
+        for parent in level {
+            for at in 0..10 {
+                if elements.len() < 100_000 {
+                    let name = ["div", "p", "li", "li", "a", "div", "p", "li", "li", "b"][at];
+                    let element = add(&mut dom, document, parent, name, &[("class", if at % 4 == 0 { "x y" } else { "z" })]);
+                    elements.push(element);
+                    next.push(element);
+                }
+            }
+        }
+        level = next;
+    }
+    let state = State::new().with_hover(elements[99_000]);
+    for text in [".x", "p", "div p", "div > p", ":hover", "li:nth-child(odd)", "li:first-child", "p:not(.x)", "div:has(> b)", "li + li"] {
+        let selectors = Selectors::parse(text).expect(text);
+        let (mut each, mut kept) = (f64::MAX, f64::MAX);
+        let mut matched = (0, 0);
+        for _ in 0..3 {
+            let start = Instant::now();
+            matched.0 = elements.iter().filter(|&&element| Finder::new(&selectors, &dom).with_state(&state).matches_one(0, element) == Ok(true)).count();
+            each = each.min(start.elapsed().as_secs_f64());
+            let start = Instant::now();
+            let mut finder = Finder::new(&selectors, &dom).with_state(&state);
+            matched.1 = elements.iter().filter(|&&element| finder.matches_one(0, element) == Ok(true)).count();
+            kept = kept.min(start.elapsed().as_secs_f64());
+        }
+        assert!(matched.0 == matched.1);
+        println!("{:7.0} ns new, {:7.0} ns kept, {:6} match  {text}", each * 10_000.0, kept * 10_000.0, matched.0);
+    }
+    true
+}
+
 pub fn run() -> bool {
     weigh();
-    let mut is_right = true;
+    let mut is_right = long();
     for shape in ["row", "chains", "page"] {
         let (small, small_document, small_state) = page(shape, 10_000);
         let (large, large_document, large_state) = page(shape, 100_000);

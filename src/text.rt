@@ -4,6 +4,7 @@
 //! Texts in UTF-16, as the tree has them.
 
 use nest::name::{DomString, is_ascii_whitespace, lower_unit};
+use std::marker::Unconditional;
 use std::vec::Vec;
 
 pub(crate) fn units(text: &str) -> DomString {
@@ -82,12 +83,46 @@ pub(crate) fn is_part(text: &[u16], start: usize, end: usize, part: &[u16], any_
     }
 }
 
+/// Whether `part` is somewhere in `text`. It looks at each character of the text twice at most, whatever the part (Knuth, Morris and Pratt).
 pub(crate) fn contains(text: &[u16], part: &[u16], any_case: bool) -> bool {
-    let Some(last) = text.len().checked_sub(part.len()) else { return false };
-    for start in 0..last.saturating_add(1) {
-        if is_part(text, start, start.saturating_add(part.len()), part, any_case) {
+    if part.len() > text.len() {
+        return false;
+    }
+    let is_at = |at: usize, unit: u16| -> bool {
+        match part.get(at) {
+            Some(&wanted) => wanted == unit || (any_case && lower_unit(wanted) == lower_unit(unit)),
+            None => false,
+        }
+    };
+    // For each beginning of the part, how long the longest one is that it ends with, itself aside.
+    let mut borders: Vec<usize> = Vec::new();
+    borders.push(0);
+    let mut length: usize = 0;
+    for &unit in part.iter().skip(1) {
+        length = longer(borders.as_slice(), length, |at: usize| -> bool { is_at(at, unit) });
+        borders.push(length);
+    }
+    let mut length: usize = 0;
+    for &unit in text {
+        length = longer(borders.as_slice(), length, |at: usize| -> bool { is_at(at, unit) });
+        if length == part.len() {
             return true;
         }
     }
-    false
+    part.is_empty()
+}
+
+/// How much of the part matches after one more character, when `length` of it did before: the longest beginning that goes on with it.
+fn longer<F: Fn(usize) -> bool + Drop + Unconditional>(borders: &[usize], length: usize, goes_on: F) -> usize {
+    let mut length = length;
+    for _ in 0..length.saturating_add(1) {
+        if goes_on(length) {
+            return length.saturating_add(1);
+        }
+        if length == 0 {
+            break;
+        }
+        length = borders.get(length.saturating_sub(1)).copied().unwrap_or(0);
+    }
+    0
 }

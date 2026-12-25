@@ -4,45 +4,68 @@
 //! The namespaces that the names in a selector may be in.
 
 use crate::text::units;
-use nest::name::Namespace;
-use std::vec::Vec;
+use nest::name::{DomString, Namespace};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A namespace, kept once however many names are in it. Two of one `Namespaces` are the same if their numbers are, and 0 is no namespace.
+#[derive(Clone, Drop)]
+pub(crate) struct Known {
+    pub number: usize,
+    pub namespace: Arc<Namespace>,
+}
+
+impl Known {
+    pub fn none() -> Known {
+        Known { number: 0, namespace: Arc::new(Namespace::None) }
+    }
+}
 
 /// What the prefixes of names stand for, as `@namespace` rules declare it. `Namespaces::new()` has none, and then only `*|a` and `|a` have
 /// a prefix that is known.
 #[derive(Clone, Drop)]
 pub struct Namespaces {
-    default: Option<Namespace>,
-    prefixes: Vec<(String, Namespace)>,
+    default: Option<Known>,
+    prefixes: HashMap<String, Known>,
+    addresses: HashMap<DomString, Known>,
 }
 
 impl Namespaces {
     pub fn new() -> Namespaces {
-        Namespaces { default: None, prefixes: Vec::new() }
+        Namespaces { default: None, prefixes: HashMap::new(), addresses: HashMap::new() }
     }
 
     /// Element names without a prefix, and compounds without a name, are of `url` from now on. `""` is no namespace.
     pub fn with_default(mut self, url: &str) -> Namespaces {
-        self.default = Some(Namespace::from_url(&units(url)));
+        self.default = Some(self.known(url));
         self
     }
 
     /// `prefix` stands for `url`. The last one said of a prefix counts. Capitals and small letters are different.
     pub fn with(mut self, prefix: &str, url: &str) -> Namespaces {
-        self.prefixes.push((prefix.to_string(), Namespace::from_url(&units(url))));
+        let known = self.known(url);
+        self.prefixes.insert(prefix.to_string(), known);
         self
     }
 
-    pub(crate) fn default_one(&self) -> Option<&Namespace> {
+    fn known(&mut self, url: &str) -> Known {
+        if url.is_empty() {
+            return Known::none();
+        }
+        let url = units(url);
+        if let Some(known) = self.addresses.get(&url) {
+            return known.clone();
+        }
+        let known = Known { number: self.addresses.len().saturating_add(1), namespace: Arc::new(Namespace::from_url(&url)) };
+        self.addresses.insert(url, known.clone());
+        known
+    }
+
+    pub(crate) fn default_one(&self) -> Option<&Known> {
         self.default.as_ref()
     }
 
-    pub(crate) fn find(&self, prefix: &str) -> Option<&Namespace> {
-        let mut found: Option<&Namespace> = None;
-        for (known, namespace) in self.prefixes.iter() {
-            if known.as_str() == prefix {
-                found = Some(namespace);
-            }
-        }
-        found
+    pub(crate) fn find(&self, prefix: &str) -> Option<&Known> {
+        self.prefixes.get(&prefix.to_string())
     }
 }

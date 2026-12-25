@@ -10,7 +10,8 @@
 use crate::parse;
 use crate::write;
 use crate::{Namespaces, SelectorError};
-use nest::name::{DomString, Namespace};
+use crate::namespaces::Known;
+use nest::name::DomString;
 use snip::Css;
 use std::fmt::{self, Display, Formatter};
 use std::vec::Vec;
@@ -160,7 +161,7 @@ pub(crate) struct Word {
 #[derive(Clone, Drop)]
 pub(crate) enum Space {
     Any,
-    Of(Namespace),
+    Of(Known),
 }
 
 /// How a name's prefix is written.
@@ -195,7 +196,7 @@ pub(crate) struct CompoundData {
     pub start: usize,
     pub end: usize,
     /// The default namespace, where it holds for this compound though that names no type.
-    pub default: Option<Namespace>,
+    pub default: Option<Known>,
 }
 
 /// What of the tree around an element decides whether a selector matches it, beside its ancestors.
@@ -239,7 +240,8 @@ pub(crate) struct ListData {
     pub start: usize,
     pub end: usize,
     pub role: Role,
-    /// Where it is in the `lists` of the selector of the first list that it is within.
+    /// The selector of the first list that it is within, and where it is in the `lists` of that.
+    pub top: usize,
     pub place: usize,
 }
 
@@ -300,20 +302,6 @@ impl Selectors {
     /// holds for one selector for which this is false.
     pub fn has_forgiven(&self) -> bool {
         self.has_forgiven
-    }
-
-    /// The selector of the first list that a list is within.
-    pub(crate) fn top_of(&self, list: usize) -> Option<usize> {
-        for index in 0..self.len() {
-            if let Some(complex) = self.complexes.get(index) {
-                for &inner in complex.lists.iter() {
-                    if inner == list {
-                        return Some(index);
-                    }
-                }
-            }
-        }
-        None
     }
 
     pub(crate) fn compound_simples(&self, index: usize) -> &[Simple] {
@@ -407,6 +395,8 @@ impl<'s> Compound<'s> {
         }
     }
 
+    /// Its simple selectors. A default namespace that holds for a compound without a name is not among them: an element can match each
+    /// part and not the whole, which `Finder::matches_one` tells.
     pub fn parts(self) -> Vec<Part<'s>> {
         let mut out: Vec<Part<'s>> = Vec::new();
         if let Some(compound) = self.selectors.compounds.get(self.index) {

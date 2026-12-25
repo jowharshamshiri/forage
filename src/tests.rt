@@ -971,6 +971,11 @@ fn names_are_of_their_namespaces() {
     expect_in(&spaces, "*|*:nth-child(1 of .c)", "a");
     expect_in(&spaces, "*|*:nth-child(1 of *|*.c)", "g");
     assert!(written_with("h|a, s|a, *|a, *|*.b, h|*.b, *.b", &spaces).as_str() == "a, s|a, *|a, *|*.b, .b, .b");
+    // Part by part an element of another namespace matches, but not as a whole.
+    let selectors = Selectors::parse_with(".c", &spaces).ok().unwrap();
+    let part = selectors.get(0).unwrap().compounds().first().unwrap().parts().first().copied().unwrap();
+    let g = by_id(&t.dom, t.document, "g");
+    assert!(Finder::new(&selectors, &t.dom).matches_part(part, g) == Ok(true) && Finder::new(&selectors, &t.dom).matches_one(0, g) == Ok(false));
     assert!(written_with(":is(*.b, .b), :is(a *.b)", &spaces).as_str() == ":is(*.b, .b), :is(a *.b)");
 }
 
@@ -1018,12 +1023,14 @@ fn too_much_work_ends_a_finder() {
         assert!(needed > 0);
         assert!(Finder::new(&selectors, &t.dom).with_max_steps(needed).all(t.document) == wanted);
         let p1 = by_id(&t.dom, t.document, "p1");
+        let part = selectors.get(0).unwrap().compounds().first().unwrap().parts().first().copied().unwrap();
         for limit in 0..needed {
             let mut finder = Finder::new(&selectors, &t.dom).with_max_steps(limit);
             assert!(finder.all(t.document) == Err(FindError::TooMuchWork));
             // And so says every later call.
             assert!(finder.matches(p1) == Err(FindError::TooMuchWork));
             assert!(finder.matches_one(0, p1) == Err(FindError::TooMuchWork));
+            assert!(finder.matches_part(part, p1) == Err(FindError::TooMuchWork));
             assert!(finder.first(t.document) == Err(FindError::TooMuchWork));
             assert!(finder.closest(p1) == Err(FindError::TooMuchWork));
         }
@@ -1411,6 +1418,95 @@ fn work_grows_with_the_selector_and_no_more() {
     }
     let text = repeated("x", ", x", 5_000, "");
     assert!(steps_of(&chain(100), &State::new(), &read(text.as_str())) < 5_000 * 100 * 10);
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn all_work_is_counted_and_no_more() {
+    let t = tree(repeated("<div>", "<a></a>", 100, "</div>").as_str());
+    let steps = |text: &str| -> u64 { steps_of(&t, &State::new(), &read(text)) };
+    // What was forgiven, and what is empty, is passed over too.
+    assert!(steps(repeated("*:is(?", ",?", 10_000, ")").as_str()) > 200_000);
+    // Each of these is met twice in some 50 questions: as a part of the last compound, and as a list.
+    assert!(steps(repeated("*", ":is()", 10_000, "").as_str()) > 800_000);
+    // Long names and addresses are compared.
+    let long = repeated("urn:", "x", 100_000, "");
+    let name = repeated("", "x", 100_000, "");
+    let mut dom = Dom::new();
+    let document = dom.create_document(false, b"text/xml").ok().unwrap();
+    let root = dom.create_element(document, Namespace::Other(crate::text::units(long.as_str())), None, ascii(b"a")).ok().unwrap();
+    dom.insert(root, document, None, false).ok().unwrap();
+    dom.append_attribute(root, Attribute::new(Namespace::None, None, crate::text::units(name.as_str()), repeated_units(40_000))).ok().unwrap();
+    let alone = Tree { dom, document };
+    let spaces = Namespaces::new().with_default(long.as_str());
+    let of = |text: &str, spaces: &Namespaces| -> u64 { steps_of(&alone, &State::new(), &Selectors::parse_with(text, spaces).ok().unwrap()) };
+    assert!(of("a", &spaces) > 6_000 && of(":empty", &spaces) > 6_000 && of("a", &Namespaces::new()) < 20);
+    let attribute = repeated("[", "x", 100_000, "]");
+    assert!(of(attribute.as_str(), &Namespaces::new()) > 6_000);
+    // A value is looked through once, and not at all for a part that is longer.
+    let find = |part: usize| -> u64 { of(repeated(repeated("[", "x", 100_000, "*=").as_str(), "x", part, "y]").as_str(), &Namespaces::new()) };
+    assert!(find(500) < 17_000 && find(10) < 17_000 && find(100_000) < 7_000);
+}
+
+/// So many `x`.
+fn repeated_units(count: usize) -> DomString {
+    let mut out: DomString = Vec::new();
+    for _ in 0..count {
+        out.push(0x78);
+    }
+    out
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn parts_are_found_in_a_text_as_by_trying_everything() {
+    let mut dice = Dice { state: 5 };
+    let mut hits: usize = 0;
+    for _ in 0..20_000 {
+        let mut word = |dice: &mut Dice, length: usize| -> DomString {
+            let mut out: DomString = Vec::new();
+            for _ in 0..length {
+                out.push(if dice.roll(3) == 0 { 0x62 } else if dice.roll(6) == 0 { 0x41 } else { 0x61 });
+            }
+            out
+        };
+        let lengths = (dice.roll(14), dice.roll(6));
+        let (text, part) = (word(&mut dice, lengths.0), word(&mut dice, lengths.1));
+        let any_case = dice.roll(2) == 0;
+        let mut wanted = false;
+        for start in 0..text.len().saturating_add(1) {
+            wanted = wanted || crate::text::is_part(text.as_slice(), start, start.saturating_add(part.len()), part.as_slice(), any_case);
+        }
+        assert!(crate::text::contains(text.as_slice(), part.as_slice(), any_case) == wanted);
+        if wanted {
+            hits = hits.saturating_add(1);
+        }
+    }
+    assert!(hits > 5_000);
+}
+
+/// The memory in use, in kilobytes.
+#[partial]
+#[unconfined]
+fn memory() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").ok().unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmRSS:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse::<usize>().ok().unwrap()
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_long_address_is_kept_once() {
+    let long = repeated("urn:", "x", 200_000, "");
+    let spaces = Namespaces::new().with_default(long.as_str()).with("p", long.as_str());
+    let before = memory();
+    let selectors = Selectors::parse_with(repeated("a", " .b a p|c", 500, "").as_str(), &spaces).ok().unwrap();
+    // With one for each it would be 600 MB.
+    assert!(memory().saturating_sub(before) < 50_000);
+    assert!(selectors.to_string().starts_with("a .b a c .b"));
 }
 
 #[test]

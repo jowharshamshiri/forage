@@ -4,14 +4,13 @@
 //! Reads selectors. An argument that is a list of selectors is not read where it stands but put at the end of the lists to read, so nothing
 //! calls itself. What is wrong in it is then carried back to the selector that it is in.
 
-use crate::namespaces::Namespaces;
+use crate::namespaces::{Known, Namespaces};
 use crate::selector::{
     AttributeTest, Combinator, ComplexData, CompoundData, ListData, ListKind, Needs, NthKind, PseudoClass, PseudoElement, Role, Selectors, Shown, Simple,
     Space, Specificity, Word,
 };
 use crate::text::units;
 use crate::{SelectorError, SelectorErrorKind};
-use nest::name::Namespace;
 use snip::{Css, Kind, Token, Values, nth};
 use std::vec::Vec;
 
@@ -172,7 +171,7 @@ impl<'c> Reader<'c> {
                 });
             }
         }
-        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, place: 0 });
+        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, top: usize::MAX, place: 0 });
     }
 
     /// Reads one selector: its compounds go to the end of the compounds.
@@ -288,7 +287,7 @@ impl<'c> Reader<'c> {
         let one = at.saturating_add(1);
         let two = at.saturating_add(2);
         if is_delim_at(tokens, at, '|') && is_name_at(tokens, one) {
-            return Ok(Some((Space::Of(Namespace::None), Shown::Empty, one)));
+            return Ok(Some((Space::Of(Known::none()), Shown::Empty, one)));
         }
         // `a|b`, but not `a|=b`.
         if !(is_name_at(tokens, at) && is_delim_at(tokens, one, '|') && is_name_at(tokens, two)) {
@@ -312,7 +311,7 @@ impl<'c> Reader<'c> {
                 // A prefix that says what holds without one is not written.
                 let is_default = match (&space, default) {
                     (Space::Any, None) => true,
-                    (Space::Of(namespace), Some(default)) => namespace == default,
+                    (Space::Of(namespace), Some(default)) => namespace.number == default.number,
                     _ => false,
                 };
                 (space, if is_default { Shown::No } else { shown }, place)
@@ -359,9 +358,12 @@ impl<'c> Reader<'c> {
         let has_prefix = if is_delim_at(tokens, 0, '|') { is_joined(1) } else { is_joined(1) && is_joined(2) };
         let (space, shown, place) = match if has_prefix { self.prefix(tokens, 0)? } else { None } {
             Some(found) => found,
-            None => (Space::Of(Namespace::None), Shown::No, 0),
+            None => (Space::Of(Known::none()), Shown::No, 0),
         };
-        let shown = if matches!(&space, Space::Of(Namespace::None)) { Shown::No } else { shown };
+        let shown = match &space {
+            Space::Of(namespace) if namespace.number == 0 => Shown::No,
+            _ => shown,
+        };
         let name = match tokens.get(place) {
             Some(&token) if token.kind() == Kind::Ident => word(token),
             _ => return Err(bad),
@@ -731,11 +733,12 @@ impl<'c> Reader<'c> {
     /// Puts the lists within a selector of the first list in their order, the inner ones first, and adds what its own combinators need.
     fn order(&mut self, top: usize) {
         let Some(complex) = self.out.complexes.get(top) else { return };
-        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, place: 0 };
+        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, top, place: 0 };
         let (siblings, _, _) = self.reach(own);
         let mut lists: Vec<usize> = Vec::new();
         for &list in complex.lists.iter().rev() {
             if let Some(data) = self.out.lists.get_mut(list) {
+                data.top = top;
                 data.place = lists.len();
             }
             lists.push(list);

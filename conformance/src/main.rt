@@ -297,8 +297,10 @@ fn main() -> ExitCode {
             first && second && third
         }
         Some("times") => times::run(),
+        Some("long") => times::long(),
+        Some("costs") => times::costs(),
         _ => {
-            eprintln!("usage: conformance cases | times");
+            eprintln!("usage: conformance cases | times | long | costs");
             false
         }
     };

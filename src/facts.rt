@@ -3,6 +3,7 @@
 
 //! What simple selectors ask of an element and its tree. What takes a walk up the tree or over siblings is kept, so it is found once.
 
+use crate::namespaces::Known;
 use crate::selector::{AttributeTest, NthKind, PseudoClass, Simple, Space, Word};
 use crate::state::State;
 use crate::text::{contains, has_space, has_word, is_lower_of, is_part, is_same};
@@ -55,6 +56,12 @@ pub(crate) struct Facts {
     hover: Option<Vec<NodeId>>,
     active: Option<Vec<NodeId>>,
     focus: Option<Vec<NodeId>>,
+    kept: Option<Box<Kept>>,
+}
+
+/// What is found out on the way. Most questions need none of it.
+#[derive(Drop)]
+struct Kept {
     /// By parent, for each of its children.
     spots: HashMap<NodeId, Vec<Spot>>,
     /// Whether an element is right to left, and within a disabled `fieldset`, and the sum of the heading offsets that count for it.
@@ -76,17 +83,18 @@ pub(crate) struct Sight<'a> {
 
 impl Facts {
     pub fn new() -> Facts {
-        Facts {
-            hover: None,
-            active: None,
-            focus: None,
+        Facts { hover: None, active: None, focus: None, kept: None }
+    }
+
+    fn kept(&mut self) -> &mut Kept {
+        self.kept.get_or_insert_with(|| Box::new(Kept {
             spots: HashMap::new(),
             is_rtl: HashMap::new(),
             is_barred: HashMap::new(),
             offsets: HashMap::new(),
             has_disabled: HashMap::new(),
             legends: HashMap::new(),
-        }
+        }))
     }
 }
 
@@ -97,7 +105,7 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
     meter.spend(1)?;
     match simple {
         Simple::Type { space, name, .. } => {
-            if !is_in(space, &element.namespace) {
+            if !is_in(meter, space, &element.namespace)? {
                 return Ok(false);
             }
             let Some(name) = name else { return Ok(true) };
@@ -122,20 +130,20 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
             let is_html = element.namespace.is_html() && is_html_document(dom, id)?;
             for found in element.attributes.iter() {
                 meter.spend(1)?;
+                if found.local.len() != name.units.len() {
+                    continue;
+                }
+                meter.spend(units_steps(name.units.len()))?;
                 let has_name = if is_html { is_lower_of(found.local.as_slice(), name.units.as_slice()) } else { found.local == name.units };
-                if !has_name || !is_in(space, &found.namespace) {
+                if !has_name || !is_in(meter, space, &found.namespace)? {
                     continue;
                 }
                 let any_case = match any_case {
                     Some(said) => *said,
                     None => is_html && found.namespace.is_none() && has_any_case(found.local.as_slice()),
                 };
-                let steps = if *test == AttributeTest::Substring {
-                    found.value.len().saturating_mul(value.units.len().saturating_add(1))
-                } else {
-                    found.value.len()
-                };
-                meter.spend(units_steps(steps))?;
+                let is_search = *test == AttributeTest::Substring && value.units.len() <= found.value.len();
+                meter.spend(if is_search { found.value.len() / 4 } else { units_steps(found.value.len()) })?;
                 if has_value(*test, found.value.as_slice(), value, any_case) {
                     return Ok(true);
                 }
@@ -182,11 +190,22 @@ fn units_steps(units: usize) -> usize {
     units / 16
 }
 
-fn is_in(space: &Space, namespace: &Namespace) -> bool {
+fn is_in(meter: &mut Meter, space: &Space, namespace: &Namespace) -> Result<bool, FindError> {
     match space {
-        Space::Any => true,
-        Space::Of(wanted) => wanted == namespace,
+        Space::Any => Ok(true),
+        Space::Of(wanted) => is_namespace(meter, wanted, namespace),
     }
+}
+
+/// Whether a namespace is this one. Addresses are compared only if they are as long as each other.
+pub(crate) fn is_namespace(meter: &mut Meter, wanted: &Known, namespace: &Namespace) -> Result<bool, FindError> {
+    let wanted: &Namespace = &wanted.namespace;
+    if let (Namespace::Other(one), Namespace::Other(other)) = (wanted, namespace) {
+        if one.len() == other.len() {
+            meter.spend(units_steps(one.len()))?;
+        }
+    }
+    Ok(wanted == namespace)
 }
 
 /// The value of the attribute of an element that has no namespace and this name.
@@ -263,7 +282,7 @@ pub(crate) fn is_nth(a: i32, b: i32, index: usize) -> bool {
 fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<Spot, FindError> {
     let Some(parent) = dom.parent(id)? else { return Ok(ALONE) };
     let index = dom.index(id)?;
-    if let Some(known) = facts.spots.get(&parent) {
+    if let Some(known) = facts.kept().spots.get(&parent) {
         return Ok(known.get(index).copied().unwrap_or(ALONE));
     }
     let children = dom.children(parent)?;
@@ -279,9 +298,9 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
             types.push(usize::MAX);
             continue;
         };
-        meter.spend(units_steps(element.local.len()))?;
-        count = count.saturating_add(1);
         let key = type_key(element);
+        meter.spend(units_steps(key.len()))?;
+        count = count.saturating_add(1);
         let place = match known.get(&key) {
             Some(&place) => place,
             None => {
@@ -306,7 +325,7 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
         }
     }
     let found = spots.get(index).copied().unwrap_or(ALONE);
-    facts.spots.insert(parent, spots);
+    facts.kept().spots.insert(parent, spots);
     Ok(found)
 }
 
@@ -457,16 +476,16 @@ fn unknown_path<V: Copy>(known: &HashMap<NodeId, V>, dom: &Dom, id: NodeId) -> R
 }
 
 fn has_disabled(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
-    if let Some(&known) = facts.has_disabled.get(&id) {
+    if let Some(&known) = facts.kept().has_disabled.get(&id) {
         return Ok(known);
     }
     let found = attribute(dom.element(id)?, meter, b"disabled")?.is_some();
-    facts.has_disabled.insert(id, found);
+    facts.kept().has_disabled.insert(id, found);
     Ok(found)
 }
 
 fn first_legend(facts: &mut Facts, meter: &mut Meter, dom: &Dom, fieldset: NodeId) -> Result<Option<NodeId>, FindError> {
-    if let Some(&known) = facts.legends.get(&fieldset) {
+    if let Some(&known) = facts.kept().legends.get(&fieldset) {
         return Ok(known);
     }
     let mut found: Option<NodeId> = None;
@@ -477,13 +496,13 @@ fn first_legend(facts: &mut Facts, meter: &mut Meter, dom: &Dom, fieldset: NodeI
             break;
         }
     }
-    facts.legends.insert(fieldset, found);
+    facts.kept().legends.insert(fieldset, found);
     Ok(found)
 }
 
 /// Whether an element is in a disabled `fieldset`, and not in the first `legend` of that.
 fn is_barred(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<bool, FindError> {
-    let (path, above) = unknown_path(&facts.is_barred, dom, id)?;
+    let (path, above) = unknown_path(&facts.kept().is_barred, dom, id)?;
     let mut is_barred = above.unwrap_or(false);
     for &element in path.iter().rev() {
         meter.spend(1)?;
@@ -494,7 +513,7 @@ fn is_barred(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Res
                     && first_legend(facts, meter, dom, parent)? != Some(element);
             }
         }
-        facts.is_barred.insert(element, is_barred);
+        facts.kept().is_barred.insert(element, is_barred);
     }
     Ok(is_barred)
 }
@@ -601,7 +620,7 @@ fn heading_rank(dom: &Dom, id: NodeId) -> Result<Option<usize>, FindError> {
 /// The sum of the `headingoffset`s of an element and its ancestors, up to the first with `headingreset` (HTML Standard, "get an element's
 /// computed heading offset").
 fn heading_offset(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<usize, FindError> {
-    let (path, above) = unknown_path(&facts.offsets, dom, id)?;
+    let (path, above) = unknown_path(&facts.kept().offsets, dom, id)?;
     let mut offset = above.unwrap_or(0);
     for &at in path.iter().rev() {
         let element = dom.element(at)?;
@@ -615,7 +634,7 @@ fn heading_offset(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -
                 offset = offset.saturating_add(non_negative(value).unwrap_or(0));
             }
         }
-        facts.offsets.insert(at, offset);
+        facts.kept().offsets.insert(at, offset);
     }
     Ok(offset)
 }
@@ -669,7 +688,7 @@ fn direction(meter: &mut Meter, element: &Element) -> Result<Option<Direction>, 
 /// Whether the directionality of an element is right to left (HTML Standard, "The dir attribute").
 fn is_right_to_left(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, id: NodeId) -> Result<bool, FindError> {
     let dom = sight.dom;
-    let (path, above) = unknown_path(&facts.is_rtl, dom, id)?;
+    let (path, above) = unknown_path(&facts.kept().is_rtl, dom, id)?;
     let mut is_rtl = above.unwrap_or(false);
     for &at in path.iter().rev() {
         meter.spend(1)?;
@@ -690,7 +709,7 @@ fn is_right_to_left(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, id: 
                 }
             }
         }
-        facts.is_rtl.insert(at, is_rtl);
+        facts.kept().is_rtl.insert(at, is_rtl);
     }
     Ok(is_rtl)
 }

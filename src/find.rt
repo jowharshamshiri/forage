@@ -50,7 +50,8 @@ pub struct Finder<'a> {
     scope: Option<NodeId>,
     meter: Meter,
     facts: Facts,
-    notes: Notes,
+    /// None until a question needs some.
+    notes: Option<Box<Notes>>,
     /// What `:scope` was when the notes were taken.
     noted_scope: Scope,
 }
@@ -64,7 +65,7 @@ impl<'a> Finder<'a> {
             scope: None,
             meter: Meter { spent: 0, limit: MAX_STEPS },
             facts: Facts::new(),
-            notes: Notes::new(),
+            notes: None,
             noted_scope: Scope::Root,
         }
     }
@@ -73,7 +74,7 @@ impl<'a> Finder<'a> {
     pub fn with_state(mut self, state: &'a State) -> Finder<'a> {
         self.state = Some(state);
         self.facts = Facts::new();
-        self.notes = Notes::new();
+        self.notes = None;
         self
     }
 
@@ -132,14 +133,12 @@ impl<'a> Finder<'a> {
         };
         let mut region = Region::new();
         let at = self.whole(&mut region, element, scope)?;
-        let Some(top) = part.selectors.top_of(list) else { return Ok(false) };
-        let Some(complex) = part.selectors.complexes.get(top) else { return Ok(false) };
-        let verdicts = self.verdicts(part.selectors, complex.lists.as_slice(), &region, scope)?;
-        let place = match part.selectors.lists.get(list) {
-            Some(data) => data.place,
-            None => NONE,
-        };
-        match verdicts.get(place) {
+        let Some(&data) = part.selectors.lists.get(list) else { return Ok(false) };
+        let Some(complex) = part.selectors.complexes.get(data.top) else { return Ok(false) };
+        // The lists before it are those that it may need.
+        let Some(lists) = complex.lists.get(..data.place.saturating_add(1)) else { return Ok(false) };
+        let verdicts = self.verdicts(part.selectors, lists, &region, scope)?;
+        match verdicts.get(data.place) {
             Some(column) => Ok(column.has(at)),
             None => Ok(false),
         }
@@ -208,10 +207,14 @@ impl<'a> Finder<'a> {
         Sight { dom: self.dom, state: self.state, scope }
     }
 
+    fn notes(&mut self) -> &mut Notes {
+        self.notes.get_or_insert_with(|| Box::new(Notes::new()))
+    }
+
     /// Forgets the notes if they were taken with another `:scope`, and that makes a difference.
     fn note_scope(&mut self, scope: Scope) {
         if self.selectors.has_scope && self.noted_scope != scope {
-            self.notes = Notes::new();
+            self.notes = None;
         }
         self.noted_scope = scope;
     }
@@ -220,11 +223,12 @@ impl<'a> Finder<'a> {
         self.meter.spend(1)?;
         self.dom.element(element)?;
         self.note_scope(scope);
-        let place = self.notes.places.get(&element).copied();
-        if let Some((tree, at)) = place {
-            if let Some(any) = self.notes.any.get(tree) {
-                if any.has(at) {
-                    return Ok(true);
+        if let Some(notes) = &self.notes {
+            if let Some(&(tree, at)) = notes.places.get(&element) {
+                if let Some(any) = notes.any.get(tree) {
+                    if any.has(at) {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -246,19 +250,24 @@ impl<'a> Finder<'a> {
         let selectors = self.selectors;
         let Some(complex) = selectors.complexes.get(selector) else { return Ok(false) };
         let Some(last) = complex.end.checked_sub(1) else { return Ok(false) };
-        let place = self.notes.places.get(&element).copied();
-        if let Some((tree, at)) = place {
-            match self.notes.each.get(&(tree, selector)) {
-                Some(Some(column)) => return Ok(column.has(at)),
-                Some(None) => {
-                    if !is_own {
-                        return Ok(match self.notes.any.get(tree) {
-                            Some(any) => any.has(at),
-                            None => false,
-                        });
+        let mut place: Option<(usize, usize)> = None;
+        let mut spent: usize = 0;
+        if let Some(notes) = &self.notes {
+            place = notes.places.get(&element).copied();
+            spent = notes.spent.get(&selector).copied().unwrap_or(0);
+            if let Some((tree, at)) = place {
+                match notes.each.get(&(tree, selector)) {
+                    Some(Some(column)) => return Ok(column.has(at)),
+                    Some(None) => {
+                        if !is_own {
+                            return Ok(match notes.any.get(tree) {
+                                Some(any) => any.has(at),
+                                None => false,
+                            });
+                        }
                     }
+                    None => {}
                 }
-                None => {}
             }
         }
         // The last compound refuses most elements, and is all that many selectors have.
@@ -270,7 +279,10 @@ impl<'a> Finder<'a> {
         }
         for simple in selectors.compound_simples(last) {
             match simple {
-                Simple::List { .. } | Simple::Nth { list: Some(_), .. } => has_lists = true,
+                Simple::List { .. } | Simple::Nth { list: Some(_), .. } => {
+                    self.meter.spend(1)?;
+                    has_lists = true;
+                }
                 _ => {
                     if !facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)? {
                         return Ok(false);
@@ -281,11 +293,10 @@ impl<'a> Finder<'a> {
         if !has_lists && last == complex.start {
             return Ok(true);
         }
-        let spent = self.notes.spent.get(&selector).copied().unwrap_or(0);
         if !complex.needs.all && spent <= self.dom.live() {
             let mut region = Region::new();
             let at = self.near(&mut region, element, complex, scope)?;
-            self.notes.spent.insert(selector, spent.saturating_add(region.len()));
+            self.notes().spent.insert(selector, spent.saturating_add(region.len()));
             let found = self.selector_column(selectors, complex, &region, scope)?;
             return Ok(found.has(at));
         }
@@ -294,24 +305,26 @@ impl<'a> Finder<'a> {
             None => self.note_tree(element, scope)?,
         };
         let found = {
-            let Some(region) = self.notes.regions.get(tree) else { return Ok(false) };
+            let Some(notes) = &self.notes else { return Ok(false) };
+            let Some(region) = notes.regions.get(tree) else { return Ok(false) };
             column_of(&mut self.facts, &mut self.meter, sight, selectors, complex, region)?
         };
         let is_match = found.has(at);
         if is_own {
-            self.notes.each.insert((tree, selector), Some(found));
+            self.notes().each.insert((tree, selector), Some(found));
         } else {
-            if let Some(any) = self.notes.any.get_mut(tree) {
+            let notes = self.notes();
+            if let Some(any) = notes.any.get_mut(tree) {
                 any.join(&found);
             }
-            self.notes.each.insert((tree, selector), None);
+            notes.each.insert((tree, selector), None);
         }
         Ok(is_match)
     }
 
-    fn is_in_default(&self, compound: &CompoundData, element: NodeId) -> Result<bool, FindError> {
+    fn is_in_default(&mut self, compound: &CompoundData, element: NodeId) -> Result<bool, FindError> {
         match &compound.default {
-            Some(namespace) => Ok(self.dom.element(element)?.namespace == *namespace),
+            Some(namespace) => facts::is_namespace(&mut self.meter, namespace, &self.dom.element(element)?.namespace),
             None => Ok(true),
         }
     }
@@ -320,16 +333,17 @@ impl<'a> Finder<'a> {
     fn note_tree(&mut self, element: NodeId, scope: Scope) -> Result<(usize, usize), FindError> {
         let mut region = Region::new();
         let at = self.whole(&mut region, element, scope)?;
-        let tree = self.notes.regions.len();
+        let notes = self.notes();
+        let tree = notes.regions.len();
         let mut entry: usize = 0;
         for found in region.entries.iter() {
             if !found.is_virtual {
-                self.notes.places.insert(found.id, (tree, entry));
+                notes.places.insert(found.id, (tree, entry));
             }
             entry = entry.saturating_add(1);
         }
-        self.notes.any.push(Column::new(region.len()));
-        self.notes.regions.push(region);
+        notes.any.push(Column::new(region.len()));
+        notes.regions.push(region);
         Ok((tree, at))
     }
 
@@ -442,9 +456,12 @@ fn column_of(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: 
 fn verdicts_of(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, lists: &[usize], region: &Region) -> Result<Vec<Column>, FindError> {
     let mut verdicts: Vec<Column> = Vec::new();
     for &index in lists {
+        // Each list has a column of its own, which takes a bit for each entry.
+        meter.spend((region.len() / 8).saturating_add(1))?;
         let mut any = Column::new(region.len());
         let Some(&list) = selectors.lists.get(index) else { break };
         for place in list.start..list.end {
+            meter.spend(1)?;
             let Some(complex) = selectors.complexes.get(place) else { break };
             if complex.start == complex.end {
                 continue;
@@ -566,7 +583,7 @@ fn compound_column(
                 is_match = is_scope(selectors, simples, verdicts, at);
             } else {
                 if let Some(namespace) = default {
-                    is_match = sight.dom.element(entry.id)?.namespace == *namespace;
+                    is_match = facts::is_namespace(meter, namespace, &sight.dom.element(entry.id)?.namespace)?;
                 }
                 for simple in simples {
                     if !is_match {
