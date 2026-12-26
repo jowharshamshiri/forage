@@ -474,6 +474,58 @@ fn what_only_the_program_knows_is_in_the_state() {
     assert!(!state.has_same_controls(&other) && other.value_rtl(3) == Some(true));
 }
 
+/// Whether a name has no room to spare, as text and as units.
+#[partial]
+fn is_fit(word: crate::selector::Word) -> bool {
+    let (letters, units) = (word.text.into_bytes(), word.units);
+    letters.capacity() == letters.len() && units.capacity() == units.len()
+}
+
+#[partial]
+fn is_shown_fit(shown: crate::selector::Shown) -> bool {
+    match shown {
+        crate::selector::Shown::Prefix(prefix) => {
+            let prefix = prefix.into_bytes();
+            prefix.capacity() == prefix.len()
+        }
+        _ => true,
+    }
+}
+
+// Each text has a vector that grew to more than it holds, before it is given back.
+#[test]
+#[partial]
+#[unconfined]
+fn a_selector_has_no_room_to_spare() {
+    use crate::selector::Simple;
+    let namespaces = Namespaces::new().with("prefix", "urn:x");
+    for text in [
+        "p", "a.b", "a > b c, d", ".\\31 23", "#caf\u{e9}\u{e9}", "prefix|a[prefix|b='c\\64 e']", ":heading(1, 2, 3)", ":is(a, ?, b:not(.c))",
+        "a:is(b):not(c):has(d)", "li:nth-child(2n of .x, .y)", ":dir(ltr)", "a, b, c, d, e, f, g, h, i",
+    ] {
+        let selectors = Selectors::parse_with(text, &namespaces).ok().unwrap();
+        let written = selectors.to_string();
+        let Selectors { lists, complexes, compounds, simples, .. } = selectors;
+        assert!(lists.capacity() == lists.len() && complexes.capacity() == complexes.len(), "{text}");
+        assert!(compounds.capacity() == compounds.len() && simples.capacity() == simples.len(), "{text}");
+        for complex in complexes {
+            assert!(complex.lists.capacity() == complex.lists.len(), "{text}: the lists within");
+            let forgiven = complex.forgiven.unwrap_or(String::new()).into_bytes();
+            assert!(forgiven.capacity() == forgiven.len(), "{text}: what is forgiven");
+        }
+        for simple in simples {
+            let is_right = match simple {
+                Simple::Type { shown, name, .. } => is_shown_fit(shown) && name.map_or(true, |name| is_fit(name)),
+                Simple::Id(word) | Simple::Class(word) | Simple::Dir(word) => is_fit(word),
+                Simple::Attribute { shown, name, value, .. } => is_shown_fit(shown) && is_fit(name) && is_fit(value),
+                Simple::Heading(levels) => levels.capacity() == levels.len(),
+                _ => true,
+            };
+            assert!(is_right, "{text}: a name of {written}");
+        }
+    }
+}
+
 /// The links in the first column of tables: the README's example.
 fn links(dom: &Dom, document: NodeId) -> Option<Vec<NodeId>> {
     let selectors = Selectors::parse("td:first-child a[href], th:first-child a[href]").ok()?;

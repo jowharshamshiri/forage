@@ -126,6 +126,23 @@ fn size_of(selectors: &Selectors) -> u64 {
     count
 }
 
+/// Prints what a program keeps for each rule of a sheet, and how long reading it takes. It comes before all else and keeps what it reads, since
+/// memory that was given back would be used again and not be seen.
+fn weigh_short() {
+    let mut all: Vec<Vec<Selectors>> = Vec::new();
+    for text in ["p", ".item > a:hover"] {
+        let mut kept: Vec<Selectors> = Vec::with_capacity(100_000);
+        let before = memory();
+        let start = Instant::now();
+        for _ in 0..100_000 {
+            kept.push(Selectors::parse(text).expect("a selector"));
+        }
+        let took = start.elapsed().as_secs_f64() * 1e9;
+        println!("{text}: {:.0} bytes for each of {}, read in {:.0} ns", (memory() - before) / 100_000.0, kept.len(), took / 100_000.0);
+        all.push(kept);
+    }
+}
+
 /// Prints what a `Finder` keeps that has looked at a whole tree, and what a long selector takes.
 fn weigh() {
     let (dom, document, state) = page("page", 1_000_000);
@@ -273,6 +290,7 @@ pub fn costs() -> bool {
 }
 
 pub fn run() -> bool {
+    weigh_short();
     weigh();
     let mut is_right = long();
     for shape in ["row", "chains", "page"] {

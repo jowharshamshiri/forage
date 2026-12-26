@@ -49,9 +49,9 @@ mutant() {
 cp "$root/MODULE.bazel" "$work/"
 copy unbroken
 
-mutant word-escapes selectors_are_written_as_cssom_says parse.rt 'let text = token.value().into_owned();
-    let units' 'let text = token.text().to_string();
-    let units'
+mutant word-escapes selectors_are_written_as_cssom_says parse.rt 'let text = String::from(token.value().as_ref());
+    let mut units' 'let text = token.text().to_string();
+    let mut units'
 mutant two-combinators what_is_no_selector_is_refused_with_its_place parse.rt 'if is_waiting || (self.out.compounds.len() == first && !is_relative) {' 'if self.out.compounds.len() == first && !is_relative {'
 mutant first-combinator what_is_no_selector_is_refused_with_its_place parse.rt 'if is_waiting || (self.out.compounds.len() == first && !is_relative) {' 'if is_waiting {'
 mutant relative-combinator has_looks_down_and_ahead parse.rt '(self.out.compounds.len() == first && !is_relative)' '(self.out.compounds.len() == first)'
@@ -105,7 +105,7 @@ mutant forgiven-empty mistakes_are_forgiven_where_the_standard_says parse.rt '  
         } else {' '        } else {'
 mutant forgiven-flag mistakes_are_forgiven_where_the_standard_says parse.rt '                    self.out.has_forgiven = true;
                     let text' '                    let text'
-mutant forgiven-text what_the_end_left_open_is_written_closed parse.rt 'item.closed_text().into_owned()' 'item.text().to_string()'
+mutant forgiven-text what_the_end_left_open_is_written_closed parse.rt 'String::from(item.closed_text().as_ref())' 'item.text().to_string()'
 mutant heading-comma what_is_no_selector_is_refused_with_its_place parse.rt 'if tokens.len() != 1 || token.kind() != Kind::Number || !number.is_integer() {' 'if token.kind() != Kind::Number || !number.is_integer() {'
 mutant heading-float what_is_no_selector_is_refused_with_its_place parse.rt 'if tokens.len() != 1 || token.kind() != Kind::Number || !number.is_integer() {' 'if tokens.len() != 1 || token.kind() != Kind::Number {'
 mutant reach-later has_looks_down_and_ahead parse.rt 'later = later || is_has;' 'later = false;'
@@ -331,6 +331,21 @@ mutant neighbour-text places_among_siblings_match facts.rt '        if dom.node(
         }' '        return Ok(Some(sibling));'
 mutant neighbour-last scope_is_what_each_function_says facts.rt '    let Some(parent) = dom.parent(id)? else { return Ok(true) };' '    let Some(parent) = dom.parent(id)? else { return Ok(false) };'
 mutant first-by-table one_question_looks_no_further_than_it_has_to facts.rt 'PseudoClass::FirstChild => Ok(previous(meter, dom, id)?.is_none()),' 'PseudoClass::FirstChild => Ok(spot(facts, meter, dom, id)?.first == 1),'
+mutant room-lists a_selector_has_no_room_to_spare selector.rt '        self.lists.shrink_to_fit();
+' ''
+mutant room-complexes a_selector_has_no_room_to_spare selector.rt '        self.complexes.shrink_to_fit();
+' ''
+mutant room-compounds a_selector_has_no_room_to_spare selector.rt '        self.compounds.shrink_to_fit();
+' ''
+mutant room-simples a_selector_has_no_room_to_spare selector.rt '        self.simples.shrink_to_fit();
+' ''
+mutant room-within a_selector_has_no_room_to_spare parse.rt '        lists.shrink_to_fit();
+' ''
+mutant room-levels a_selector_has_no_room_to_spare parse.rt '    found.shrink_to_fit();
+' ''
+mutant room-units a_selector_has_no_room_to_spare parse.rt '    units.shrink_to_fit();
+' ''
+mutant room-text a_selector_has_no_room_to_spare parse.rt 'let text = String::from(token.value().as_ref());' 'let text = token.value().into_owned();'
 
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?

@@ -8,7 +8,8 @@ use std::marker::Unconditional;
 use std::vec::Vec;
 
 pub(crate) fn units(text: &str) -> DomString {
-    let mut out: DomString = Vec::new();
+    // No character has more units than bytes.
+    let mut out: DomString = Vec::with_capacity(text.len());
     for c in text.chars() {
         let code = c as u32;
         if code < 0x1_0000 {

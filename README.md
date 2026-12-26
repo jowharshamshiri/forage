@@ -171,7 +171,7 @@ A step is about one look at one element, by one simple selector or one combinato
 | `:is(:is(:is(:is(* *) *) *) *) *`; `:not(:not(:not(q *) *) *)` | 39 ms; 57 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
-- **Memory:** a `Finder` that has looked at a whole tree keeps about 100 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector takes about 170 bytes for each simple one.
+- **Memory:** a `Finder` that has looked at a whole tree keeps about 100 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector that is kept has no room to spare: `p` takes about 520 bytes, `.item > a:hover` 1,130, and a long one 144 for each simple one. `conformance/run.sh` measures it: by how much the memory of a process grows as it reads 100,000 of them, and one of 1,000,000 classes.
 - **`MAX_NESTING`:** 32 lists of selectors in each other. One more is an error, which `:is()` forgives. nest's own limit on depth is 256.
 
 ## What is proved
@@ -193,7 +193,7 @@ A step is about one look at one element, by one simple selector or one combinato
 - The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees, and 4,000 with all four combinators on 500 trees of equal siblings.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 170 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 178 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.

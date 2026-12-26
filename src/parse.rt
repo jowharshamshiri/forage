@@ -74,7 +74,9 @@ pub(crate) fn tokens(css: &Css, start: usize, end: usize, namespaces: &Namespace
         return Err(error);
     }
     reader.finish();
-    Ok(reader.out)
+    let mut out = reader.out;
+    out.fit();
+    Ok(out)
 }
 
 fn error_at(kind: SelectorErrorKind, token: Token<'_>) -> SelectorError {
@@ -110,8 +112,10 @@ fn is_name_at(tokens: &[Token<'_>], at: usize) -> bool {
 }
 
 fn word(token: Token<'_>) -> Word {
-    let text = token.value().into_owned();
-    let units = units(text.as_str());
+    // A copy, since a value with escapes has room to spare.
+    let text = String::from(token.value().as_ref());
+    let mut units = units(text.as_str());
+    units.shrink_to_fit();
     Word { text, units }
 }
 
@@ -300,7 +304,7 @@ impl<'c> Reader<'c> {
         }
         let name = token.value();
         match self.namespaces.find(name.as_ref()) {
-            Some(namespace) => Ok(Some((Space::Of(namespace.clone()), Shown::Prefix(name.as_ref().to_string()), two))),
+            Some(namespace) => Ok(Some((Space::Of(namespace.clone()), Shown::Prefix(String::from(name.as_ref())), two))),
             None => Err(error_at(SelectorErrorKind::UndeclaredPrefix, token)),
         }
     }
@@ -631,7 +635,7 @@ impl<'c> Reader<'c> {
                 if is_wrong {
                     self.out.has_forgiven = true;
                     let text = match self.items.get(complex) {
-                        Some(item) => item.closed_text().into_owned(),
+                        Some(item) => String::from(item.closed_text().as_ref()),
                         None => String::new(),
                     };
                     if let Some(data) = self.out.complexes.get_mut(complex) {
@@ -770,6 +774,7 @@ impl<'c> Reader<'c> {
             }
             lists.push(list);
         }
+        lists.shrink_to_fit();
         if let Some(complex) = self.out.complexes.get_mut(top) {
             complex.lists = lists;
             complex.needs.siblings = complex.needs.siblings || siblings;
@@ -806,6 +811,7 @@ fn levels(argument: Values<'_>) -> Option<Vec<i64>> {
             None => if number.value() < 0.0 { i64::MIN } else { i64::MAX },
         });
     }
+    found.shrink_to_fit();
     Some(found)
 }
 

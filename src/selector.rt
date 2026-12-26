@@ -308,6 +308,14 @@ impl Selectors {
         self.has_forgiven
     }
 
+    /// Gives back what its vectors have room for and do not hold. A program may keep many selectors, and most are short.
+    pub(crate) fn fit(&mut self) {
+        self.lists.shrink_to_fit();
+        self.complexes.shrink_to_fit();
+        self.compounds.shrink_to_fit();
+        self.simples.shrink_to_fit();
+    }
+
     pub(crate) fn compound_simples(&self, index: usize) -> &[Simple] {
         match self.compounds.get(index) {
             Some(compound) => self.simples.get(compound.start..compound.end).unwrap_or(&[]),
