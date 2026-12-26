@@ -14,6 +14,8 @@ fn links(dom: &Dom, document: NodeId) -> Option<Vec<NodeId>> {
 }
 ```
 
+The tree is nest's, so your program needs both: `rack add forage nest`.
+
 - **It stays quick on hard input.** Whatever the selector and the tree, a search takes time that grows with the one times the other, `:has()`, `:nth-child(… of …)` and long chains included. [How](#time-and-memory), and what is not covered.
 - **Proved:** every function ends, does not panic, stays in bounds and only allocates, whatever it is given. **Only tested:** that it matches what the standard says. See [What is proved](#what-is-proved).
 
