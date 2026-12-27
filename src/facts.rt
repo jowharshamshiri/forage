@@ -8,7 +8,7 @@ use crate::selector::{AttributeTest, NthKind, PseudoClass, Simple, Space, Word};
 use crate::state::State;
 use crate::text::{contains, has_space, has_word, is_lower_of, is_part, is_same};
 use crate::FindError;
-use nest::name::{self, DomString, Namespace};
+use nest::name::{self, Namespace};
 use nest::node::{Dom, Element, Exception, Kind, MAX_DEPTH, Mode, NodeId};
 use std::collections::HashMap;
 use std::vec::Vec;
@@ -315,7 +315,7 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
     let mut spots: Vec<Spot> = Vec::new();
     let mut types: Vec<usize> = Vec::new();
     let mut counts: Vec<usize> = Vec::new();
-    let mut known: HashMap<DomString, usize> = HashMap::new();
+    let mut known: HashMap<Type<'_>, usize> = HashMap::new();
     let mut count: usize = 0;
     for &child in children.iter() {
         meter.spend(1)?;
@@ -324,8 +324,8 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
             types.push(usize::MAX);
             continue;
         };
-        let key = type_key(element);
-        meter.spend(units_steps(key.len()))?;
+        let key = type_of(element);
+        meter.spend(units_steps(key.1.len().saturating_add(key.2.len())))?;
         count = count.saturating_add(1);
         let place = match known.get(&key) {
             Some(&place) => place,
@@ -355,25 +355,22 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
     Ok(found)
 }
 
-/// A text that two elements have the same of if they have the same name in the same namespace. No name or address has a U+0000.
-fn type_key(element: &Element) -> DomString {
-    let mut out: DomString = Vec::new();
-    match &element.namespace {
-        Namespace::None => out.push(1),
-        Namespace::Html => out.push(2),
-        Namespace::Svg => out.push(3),
-        Namespace::MathMl => out.push(4),
-        Namespace::XLink => out.push(5),
-        Namespace::Xml => out.push(6),
-        Namespace::Xmlns => out.push(7),
-        Namespace::Other(url) => {
-            out.push(8);
-            out.extend_from_slice(url.as_slice());
-            out.push(0);
-        }
-    }
-    out.extend_from_slice(element.local.as_slice());
-    out
+/// What two elements have the same of if they have the same name in the same namespace: a number for the namespace, its address if it is
+/// none of those that have a number of their own, and the name. The texts are the tree's, however long they are and however many there are.
+type Type<'a> = (u8, &'a [u16], &'a [u16]);
+
+fn type_of(element: &Element) -> Type<'_> {
+    let (number, address): (u8, &[u16]) = match &element.namespace {
+        Namespace::None => (1, &[]),
+        Namespace::Html => (2, &[]),
+        Namespace::Svg => (3, &[]),
+        Namespace::MathMl => (4, &[]),
+        Namespace::XLink => (5, &[]),
+        Namespace::Xml => (6, &[]),
+        Namespace::Xmlns => (7, &[]),
+        Namespace::Other(url) => (8, url.as_slice()),
+    };
+    (number, address, element.local.as_slice())
 }
 
 fn is_html(dom: &Dom, id: NodeId, local: &[u8]) -> Result<bool, FindError> {

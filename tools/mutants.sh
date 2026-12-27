@@ -163,7 +163,12 @@ mutant spot-text places_among_siblings_match facts.rt '            spots.push(AL
             types.push(usize::MAX);' '            count = count.saturating_add(1);
             spots.push(ALONE);
             types.push(usize::MAX);'
-mutant spot-type-space places_among_siblings_match facts.rt 'Namespace::Svg => out.push(3),' 'Namespace::Svg => out.push(2),'
+mutant spot-type-space places_among_siblings_match facts.rt 'Namespace::Svg => (3, &[]),' 'Namespace::Svg => (2, &[]),'
+mutant spot-type-address types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt 'Namespace::Other(url) => (8, url.as_slice()),' 'Namespace::Other(_) => (8, &[]),'
+mutant spot-type-copied types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt '                known.insert(key, place);' '                known.insert(key, place);
+                std::mem::forget(element.local.clone());'
+mutant count-type types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt '        meter.spend(units_steps(key.1.len().saturating_add(key.2.len())))?;
+' ''
 mutant spot-last places_among_siblings_match facts.rt 'spot.last = count.saturating_sub(spot.first).saturating_add(1);' 'spot.last = count.saturating_sub(spot.first);'
 mutant empty-space what_is_empty_has_no_text_and_no_elements facts.rt '                    if !name::is_ascii_whitespace(unit) {
                         return Ok(false);' '                    if unit != 0 {

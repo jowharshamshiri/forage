@@ -1793,6 +1793,57 @@ fn a_long_address_is_kept_once() {
     assert!(selectors.to_string().starts_with("a .b a c .b"));
 }
 
+/// The most memory that was in use since `forget_peak`, in kilobytes.
+#[partial]
+#[unconfined]
+fn peak() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").ok().unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse::<usize>().ok().unwrap()
+}
+
+#[partial]
+#[unconfined]
+fn forget_peak() {
+    std::fs::write("/proc/self/clear_refs", "5").ok().unwrap();
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn types_of_siblings_are_told_apart_without_a_copy_of_their_names() {
+    let mut dom = Dom::new();
+    let document = dom.create_document(false, b"text/xml").ok().unwrap();
+    let root = dom.create_element(document, Namespace::None, None, ascii(b"a")).ok().unwrap();
+    dom.insert(root, document, None, false).ok().unwrap();
+    // Each name twice, and between the two once in another namespace.
+    let mut wanted = Vec::new();
+    for index in 0..4_500usize {
+        let mut local = repeated_units(20_000);
+        local.extend_from_slice(&crate::text::units((index % 1_500).to_string().as_str()));
+        let url: &[u8] = if index < 1_500 || index >= 3_000 { b"urn:one" } else { b"urn:two" };
+        let child = dom.create_element(document, Namespace::from_url(&ascii(url)), None, local).ok().unwrap();
+        dom.append_child(child, root).ok().unwrap();
+        if index >= 3_000 {
+            wanted.push(child);
+        }
+    }
+    let selectors = read("a > :nth-of-type(2)");
+    let mut finder = Finder::new(&selectors, &dom);
+    forget_peak();
+    let before = peak();
+    let found = finder.all(document).ok().unwrap();
+    let more = peak().saturating_sub(before);
+    // The names that differ take 120 MB.
+    if more > 40_000 {
+        eprintln!("{more} kB more");
+        panic!("the names are copied")
+    }
+    assert!(found == wanted);
+    // But all of them are read, and counted.
+    assert!(finder.steps() > 4_500 * 20_000 / 16);
+}
+
 #[test]
 #[partial]
 #[unconfined]
