@@ -215,7 +215,7 @@ pub fn long() -> bool {
         let document = dom.create_document(false, b"text/xml").expect("a document");
         let root = add(&mut dom, document, document, "html", &[]);
         for _ in 0..100 {
-            let element = dom.create_element(document, Namespace::Other(units(&url)), None, units("a")).expect("an element");
+            let element = dom.create_element(document, Namespace::from_url(&units(&url)), None, units("a")).expect("an element");
             dom.insert(element, root, None, true).expect("in its place");
         }
         let selectors = Selectors::parse_with("a, .b, x|a", &Namespaces::new().with_default(&url).with("x", &url)).expect("selectors");

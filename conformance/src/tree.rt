@@ -125,7 +125,7 @@ pub fn special(dom: &mut Dom, document: NodeId, place: &str) -> NodeId {
     for kind in ["any-namespace", "no-namespace"] {
         let outer = html(dom, "div");
         set(dom, outer, kind);
-        let spaces = [Namespace::Html, Namespace::Html, Namespace::None, Namespace::Other(units("http://www.example.org/ns"))];
+        let spaces = [Namespace::Html, Namespace::Html, Namespace::None, Namespace::from_url(&units("http://www.example.org/ns"))];
         for (at, space) in spaces.into_iter().enumerate() {
             let inner = dom.create_element(document, space, None, units("div")).expect("an element");
             set(dom, inner, &format!("{kind}-div{}", at + 1));

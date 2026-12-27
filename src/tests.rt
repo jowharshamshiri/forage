@@ -29,7 +29,7 @@ fn space_of(prefix: &str) -> Namespace {
         for unit in crate::text::units(prefix) {
             url.push(unit);
         }
-        Namespace::Other(url)
+        Namespace::from_url(&url)
     }
 }
 
@@ -1583,7 +1583,7 @@ fn all_work_is_counted_and_no_more() {
     let name = repeated("", "x", 100_000, "");
     let mut dom = Dom::new();
     let document = dom.create_document(false, b"text/xml").ok().unwrap();
-    let root = dom.create_element(document, Namespace::Other(crate::text::units(long.as_str())), None, ascii(b"a")).ok().unwrap();
+    let root = dom.create_element(document, Namespace::from_url(&crate::text::units(long.as_str())), None, ascii(b"a")).ok().unwrap();
     dom.insert(root, document, None, false).ok().unwrap();
     dom.append_attribute(root, Attribute::new(Namespace::None, None, crate::text::units(name.as_str()), repeated_units(40_000))).ok().unwrap();
     let alone = Tree { dom, document };
