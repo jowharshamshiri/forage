@@ -359,7 +359,7 @@ fn spot(facts: &mut Facts, meter: &mut Meter, dom: &Dom, id: NodeId) -> Result<S
 /// none of those that have a number of their own, and the name. The texts are the tree's, however long they are and however many there are.
 type Type<'a> = (u8, &'a [u16], &'a [u16]);
 
-fn type_of(element: &Element) -> Type<'_> {
+pub(crate) fn type_of(element: &Element) -> Type<'_> {
     let (number, address): (u8, &[u16]) = match &element.namespace {
         Namespace::None => (1, &[]),
         Namespace::Html => (2, &[]),

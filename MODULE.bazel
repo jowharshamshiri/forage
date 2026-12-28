@@ -3,13 +3,13 @@
 
 module(name = "can.forage")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
 
-bazel_dep(name = "can.nest", version = "0.2.60", repo_name = "nest")
-bazel_dep(name = "can.snip", version = "0.5.110", repo_name = "snip")
-bazel_dep(name = "can.unicoil", version = "0.2.59", repo_name = "unicoil")
-# rack-generated sha256:aa563d9e1f564713ca018366072e2c94852a511b2b57f1afac069f25930d9add
+bazel_dep(name = "can.nest", version = "0.4.104", repo_name = "nest")
+bazel_dep(name = "can.snip", version = "0.8.131", repo_name = "snip")
+bazel_dep(name = "can.unicoil", version = "0.4.69", repo_name = "unicoil")
+# rack-generated sha256:9a0a5690e2c77fa42d3754b32a08879a72ee2eecfe68899442ca68aded13913a

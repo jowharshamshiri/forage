@@ -3,7 +3,7 @@
 
 //! CSS selectors by Selectors Level 4: read, written back, weighed, and matched with the elements of a nest tree.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod error;

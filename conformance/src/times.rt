@@ -1,7 +1,7 @@
 // Copyright 2026 The forage contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Trees and selectors that make work grow, each at two sizes.
+//! Trees and selectors that make work grow, each at two sizes, and the memory that some take. It reads that in `/proc`, so it runs on Linux.
 
 use crate::tree::units;
 use forage::{Finder, Namespaces, PartKind, Selector, Selectors, State};
@@ -109,6 +109,17 @@ fn memory() -> f64 {
     line.split_whitespace().nth(1).expect("a number").parse::<f64>().expect("a number") * 1024.0
 }
 
+/// The most memory that was in use since `forget_peak`, in bytes.
+fn peak() -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("status");
+    let line = status.lines().find(|line| line.starts_with("VmHWM:")).expect("VmHWM");
+    line.split_whitespace().nth(1).expect("a number").parse::<f64>().expect("a number") * 1024.0
+}
+
+fn forget_peak() {
+    std::fs::write("/proc/self/clear_refs", "5").expect("the peak forgotten");
+}
+
 /// How many simple selectors there are, those in lists too.
 fn size_of(selectors: &Selectors) -> u64 {
     let mut open: Vec<Selector<'_>> = selectors.iter().collect();
@@ -126,7 +137,33 @@ fn size_of(selectors: &Selectors) -> u64 {
     count
 }
 
-/// Prints what a program keeps for each rule of a sheet, and how long reading it takes. It comes before all else and keeps what it reads, since
+/// Whether telling the types of siblings apart takes no copy of their names: 3,000 types, whose names take 120 MB. It comes before all else,
+/// since a copy in memory that was given back would not be seen, and gives the tree back so that what comes next does not use its memory.
+fn weigh_types() -> (bool, Dom) {
+    let mut dom = Dom::with_limit(usize::MAX);
+    let document = dom.create_document(false, b"text/xml").expect("a document");
+    let root = dom.create_element(document, Namespace::None, None, units("a")).expect("an element");
+    dom.insert(root, document, None, false).expect("in its place");
+    let long = "x".repeat(20_000);
+    // Each name twice, and between the two once in another namespace.
+    for at in 0..4_500 {
+        let url = if (1_500..3_000).contains(&at) { "urn:two" } else { "urn:one" };
+        let element = dom.create_element(document, Namespace::from_url(&units(url)), None, units(&format!("{long}{}", at % 1_500))).expect("an element");
+        dom.append_child(element, root).expect("in its place");
+    }
+    let selectors = Selectors::parse("a > :nth-of-type(2)").expect("a selector");
+    let mut finder = Finder::new(&selectors, &dom).with_max_steps(u64::MAX);
+    forget_peak();
+    let before = peak();
+    let found = finder.all(document).expect("an answer").len();
+    let more = peak() - before;
+    let is_right = found == 1_500 && more < 40_000_000.0;
+    println!("3,000 types of siblings: {found} found with {:.0} kB more{}", more / 1000.0, if is_right { "" } else { "  BAD" });
+    drop(finder);
+    (is_right, dom)
+}
+
+/// Prints what a program keeps for each rule of a sheet, and how long reading it takes. It comes early and keeps what it reads, since
 /// memory that was given back would be used again and not be seen.
 fn weigh_short() {
     let mut all: Vec<Vec<Selectors>> = Vec::new();
@@ -290,9 +327,10 @@ pub fn costs() -> bool {
 }
 
 pub fn run() -> bool {
+    let (is_light, _kept) = weigh_types();
     weigh_short();
     weigh();
-    let mut is_right = long();
+    let mut is_right = long() && is_light;
     for shape in ["row", "chains", "page"] {
         let (small, small_document, small_state) = page(shape, 10_000);
         let (large, large_document, large_state) = page(shape, 100_000);

@@ -165,8 +165,33 @@ mutant spot-text places_among_siblings_match facts.rt '            spots.push(AL
             types.push(usize::MAX);'
 mutant spot-type-space places_among_siblings_match facts.rt 'Namespace::Svg => (3, &[]),' 'Namespace::Svg => (2, &[]),'
 mutant spot-type-address types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt 'Namespace::Other(url) => (8, url.as_slice()),' 'Namespace::Other(_) => (8, &[]),'
-mutant spot-type-copied types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt '                known.insert(key, place);' '                known.insert(key, place);
-                std::mem::forget(element.local.clone());'
+mutant spot-type-copied types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt 'type Type<'\''a> = (u8, &'\''a [u16], &'\''a [u16]);
+
+pub(crate) fn type_of(element: &Element) -> Type<'\''_> {
+    let (number, address): (u8, &[u16]) = match &element.namespace {
+        Namespace::None => (1, &[]),
+        Namespace::Html => (2, &[]),
+        Namespace::Svg => (3, &[]),
+        Namespace::MathMl => (4, &[]),
+        Namespace::XLink => (5, &[]),
+        Namespace::Xml => (6, &[]),
+        Namespace::Xmlns => (7, &[]),
+        Namespace::Other(url) => (8, url.as_slice()),
+    };
+    (number, address, element.local.as_slice())' 'type Type<'\''a> = (u8, &'\''a [u16], Vec<u16>);
+
+pub(crate) fn type_of(element: &Element) -> Type<'\''_> {
+    let (number, address): (u8, &[u16]) = match &element.namespace {
+        Namespace::None => (1, &[]),
+        Namespace::Html => (2, &[]),
+        Namespace::Svg => (3, &[]),
+        Namespace::MathMl => (4, &[]),
+        Namespace::XLink => (5, &[]),
+        Namespace::Xml => (6, &[]),
+        Namespace::Xmlns => (7, &[]),
+        Namespace::Other(url) => (8, url.as_slice()),
+    };
+    (number, address, element.local.clone())'
 mutant count-type types_of_siblings_are_told_apart_without_a_copy_of_their_names facts.rt '        meter.spend(units_steps(key.1.len().saturating_add(key.2.len())))?;
 ' ''
 mutant spot-last places_among_siblings_match facts.rt 'spot.last = count.saturating_sub(spot.first).saturating_add(1);' 'spot.last = count.saturating_sub(spot.first);'

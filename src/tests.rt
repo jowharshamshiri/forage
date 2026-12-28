@@ -4,9 +4,12 @@
 //! The tests. Trees are written as markup, which `tree` reads: well-formed, `<svg:g>` and `<x:g>` for other namespaces than HTML's.
 //! `Naive` matches as the standard words it, trying everything, and is compared with `Finder` on random trees and selectors.
 
+use crate::facts::type_of;
+use crate::selector::{Simple, Space};
 use crate::*;
 use nest::name::{DomString, Namespace, ascii};
-use nest::node::{Attribute, Dom, Exception, Mode, NodeId};
+use nest::node::{Attribute, Dom, Exception, Kind, Mode, NodeId};
+use std::sync::Arc;
 use std::vec::Vec;
 
 // ---- Trees
@@ -1771,41 +1774,33 @@ fn parts_are_found_in_a_text_as_by_trying_everything() {
     assert!(hits > 5_000);
 }
 
-/// The memory in use, in kilobytes.
-#[partial]
-#[unconfined]
-fn memory() -> usize {
-    let status = std::fs::read_to_string("/proc/self/status").ok().unwrap();
-    let line = status.lines().find(|line| line.starts_with("VmRSS:")).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse::<usize>().ok().unwrap()
-}
-
 #[test]
 #[partial]
 #[unconfined]
 fn a_long_address_is_kept_once() {
-    let long = repeated("urn:", "x", 200_000, "");
+    let long = repeated("urn:", "x", 1_000, "");
     let spaces = Namespaces::new().with_default(long.as_str()).with("p", long.as_str());
-    let before = memory();
+    let kept = &spaces.default_one().unwrap().namespace;
+    assert!(Arc::ptr_eq(&spaces.find("p").unwrap().namespace, kept));
     let selectors = Selectors::parse_with(repeated("a", " .b a p|c", 500, "").as_str(), &spaces).ok().unwrap();
-    // With one for each it would be 600 MB.
-    assert!(memory().saturating_sub(before) < 50_000);
+    // Each `a` and `c` has the one that `spaces` has, and no copy of it. So has each `.b`, which names no type.
+    let mut names = 0usize;
+    for simple in selectors.simples.iter() {
+        if let Simple::Type { space: Space::Of(known), .. } = simple {
+            assert!(Arc::ptr_eq(&known.namespace, kept));
+            names = names.saturating_add(1);
+        }
+    }
+    let mut defaults = 0usize;
+    for compound in selectors.compounds.iter() {
+        if let Some(known) = &compound.default {
+            assert!(Arc::ptr_eq(&known.namespace, kept));
+            defaults = defaults.saturating_add(1);
+        }
+    }
+    assert!(names == 1_001);
+    assert!(defaults == 500);
     assert!(selectors.to_string().starts_with("a .b a c .b"));
-}
-
-/// The most memory that was in use since `forget_peak`, in kilobytes.
-#[partial]
-#[unconfined]
-fn peak() -> usize {
-    let status = std::fs::read_to_string("/proc/self/status").ok().unwrap();
-    let line = status.lines().find(|line| line.starts_with("VmHWM:")).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse::<usize>().ok().unwrap()
-}
-
-#[partial]
-#[unconfined]
-fn forget_peak() {
-    std::fs::write("/proc/self/clear_refs", "5").ok().unwrap();
 }
 
 #[test]
@@ -1818,30 +1813,30 @@ fn types_of_siblings_are_told_apart_without_a_copy_of_their_names() {
     dom.insert(root, document, None, false).ok().unwrap();
     // Each name twice, and between the two once in another namespace.
     let mut wanted = Vec::new();
-    for index in 0..4_500usize {
-        let mut local = repeated_units(20_000);
-        local.extend_from_slice(&crate::text::units((index % 1_500).to_string().as_str()));
-        let url: &[u8] = if index < 1_500 || index >= 3_000 { b"urn:one" } else { b"urn:two" };
+    for index in 0..900usize {
+        let mut local = repeated_units(2_000);
+        local.extend_from_slice(&crate::text::units((index % 300).to_string().as_str()));
+        let url: &[u8] = if index < 300 || index >= 600 { b"urn:one" } else { b"urn:two" };
         let child = dom.create_element(document, Namespace::from_url(&ascii(url)), None, local).ok().unwrap();
         dom.append_child(child, root).ok().unwrap();
-        if index >= 3_000 {
+        if index >= 600 {
             wanted.push(child);
         }
     }
+    // The key that tells a type from another points at the tree's own texts. What else the search keeps is not seen here:
+    // `conformance/` measures that.
+    for &child in dom.children(root).ok().unwrap().iter() {
+        let Kind::Element(element) = &dom.node(child).ok().unwrap().kind else { panic!("no element") };
+        let Namespace::Other(url) = &element.namespace else { panic!("no address") };
+        let (_, address, local) = type_of(element);
+        assert!(std::ptr::eq(address.as_ptr(), url.as_slice().as_ptr()));
+        assert!(std::ptr::eq(local.as_ptr(), element.local.as_ptr()));
+    }
     let selectors = read("a > :nth-of-type(2)");
     let mut finder = Finder::new(&selectors, &dom);
-    forget_peak();
-    let before = peak();
-    let found = finder.all(document).ok().unwrap();
-    let more = peak().saturating_sub(before);
-    // The names that differ take 120 MB.
-    if more > 40_000 {
-        eprintln!("{more} kB more");
-        panic!("the names are copied")
-    }
-    assert!(found == wanted);
+    assert!(finder.all(document).ok().unwrap() == wanted);
     // But all of them are read, and counted.
-    assert!(finder.steps() > 4_500 * 20_000 / 16);
+    assert!(finder.steps() > 900 * 2_000 / 16);
 }
 
 #[test]
