@@ -7,7 +7,7 @@ toolchain 0.33.440.
 | Files | Cases | From |
 |---|---|---|
 | `wpt/selectors.js`, `wpt/ParentNode-querySelector-All-content.xht` | 34 and 1,522 | [web-platform-tests](https://github.com/web-platform-tests/wpt) at `6b199f22bf686136202e5c769181b37d5eff4fea`, `dom/nodes/` |
-| `wpt/parsing/` | 331 | The same, `css/selectors/parsing/` |
+| `wpt/parsing/` | 335 | The same, `css/selectors/parsing/` |
 | `wpt/matching/` | 81 | The same, `css/selectors/` |
 
 - **Left out:** 9 rows with names that forage does not know, which it is checked to refuse, and 13 lines with such names. The third table of `selectors.js` is for `find()`, which no page runs.

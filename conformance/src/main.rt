@@ -9,7 +9,7 @@ mod script;
 mod times;
 mod tree;
 
-use forage::{Finder, SelectorErrorKind, Selectors, State};
+use forage::{Finder, Selectors, State};
 use nest::node::{Dom, NodeId};
 use script::{Value, calls, rows};
 use std::process::ExitCode;
