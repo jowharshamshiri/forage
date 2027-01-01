@@ -341,10 +341,10 @@ pub fn run() -> bool {
             let nanoseconds = many * 1_000_000.0 / steps as f64;
             // So many for each node and simple selector, on both trees. The steps on one need not be ten times those on the other: a selector
             // is worked out for the whole tree once questions took as many steps as that has nodes, which may be so on the larger one alone.
-            // A step may take longer where a tree no longer fits in the caches.
+            // The times are only told: they say more of what else the machine does, and of its caches.
             let most = |dom: &Dom| -> u64 { dom.live() as u64 * size_of(&selectors) * 12 };
-            let is_bad = few_steps > most(&small) || steps > most(&large) || is_steep(few, many);
-            println!("{shape:8}{few:10.2}{many:10.2} ms{steps:12} steps{nanoseconds:7.1} ns{}  {text}", if is_bad { "  STEEP" } else { "" });
+            let is_bad = few_steps > most(&small) || steps > most(&large);
+            println!("{shape:8}{few:10.2}{many:10.2} ms{few_steps:12}{steps:12} steps{nanoseconds:7.1} ns{}  {text}", if is_bad { "  STEEP" } else { "" });
             is_right = is_right && !is_bad;
         }
     }

@@ -131,8 +131,8 @@ const MOVED: [&str; 2] = ["#pseudo-empty p:empty", "#pseudo-empty :empty"];
 
 /// How many cases there are, so that none is lost unnoticed.
 const QUERIES: usize = 1522;
-const LISTS: usize = 331;
-const LISTS_LEFT_OUT: usize = 17;
+const LISTS: usize = 335;
+const LISTS_LEFT_OUT: usize = 13;
 const MATCHES: usize = 81;
 
 /// Whether a selector is read, written as one of `wanted`, and read again as the same.
@@ -194,9 +194,7 @@ fn lists() -> bool {
                 _ => continue,
             }
             for (selector, wanted) in cases {
-                // `:host()` takes no list of selectors with combinators (the README, "Where it differs").
-                let is_too_complex = Selectors::parse(&selector).map_or_else(|error| error.kind() == SelectorErrorKind::TooComplex, |_| false);
-                if has_unknown(&selector) || (wanted.is_some() && is_too_complex) {
+                if has_unknown(&selector) {
                     count.left_out += 1;
                     continue;
                 }

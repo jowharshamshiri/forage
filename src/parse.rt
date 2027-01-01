@@ -24,6 +24,8 @@ struct Job<'c> {
     role: Role,
     depth: usize,
     is_in_has: bool,
+    /// Whether its selectors are one compound each: those of the argument of `:host()` or `::slotted()`, and of `:is()`, `:where()` and `:not()` in it.
+    is_compound: bool,
     /// The selector and the compound that it is within.
     complex: usize,
     compound: usize,
@@ -64,7 +66,7 @@ pub(crate) fn tokens(css: &Css, start: usize, end: usize, namespaces: &Namespace
             return Err(bad);
         }
     }
-    reader.jobs.push(Job { values, role: Role::Whole, depth: 0, is_in_has: false, complex: usize::MAX, compound: usize::MAX });
+    reader.jobs.push(Job { values, role: Role::Whole, depth: 0, is_in_has: false, is_compound: false, complex: usize::MAX, compound: usize::MAX });
     // Each list but the first is the argument of a function, which is a token.
     for index in 0..css.len().saturating_add(1) {
         let Some(&job) = reader.jobs.get(index) else { break };
@@ -173,10 +175,12 @@ impl<'c> Reader<'c> {
                     lists: Vec::new(),
                     needs: Needs { siblings: false, below: 0, later: false, all: false },
                     is_walkable: false,
+                    halves: None,
+                    has_host: false,
                 });
             }
         }
-        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, top: usize::MAX, place: 0, is_plain: false });
+        self.out.lists.push(ListData { start, end: self.out.complexes.len(), role: job.role, top: usize::MAX, place: 0, may_be_host: false });
     }
 
     /// Reads one selector: its compounds go to the end of the compounds.
@@ -264,6 +268,9 @@ impl<'c> Reader<'c> {
         if is_waiting || self.out.compounds.len() == first {
             return Err(SelectorError::new(SelectorErrorKind::Empty, item.range().1));
         }
+        if job.is_compound && self.out.compounds.len() > first.saturating_add(1) {
+            return Err(SelectorError::new(SelectorErrorKind::BadArgument, item.range().0));
+        }
         self.set_defaults(first, job.role);
         Ok(())
     }
@@ -272,6 +279,8 @@ impl<'c> Reader<'c> {
     fn slotted(&mut self, argument: Values<'c>, token: Token<'c>, job: Job<'c>, complex: usize) -> Result<(), SelectorError> {
         let bad = error_at(SelectorErrorKind::BadArgument, token);
         let tokens = parts_of(argument.trimmed());
+        let mut inner = job;
+        inner.is_compound = true;
         let start = self.out.simples.len();
         let compound = self.out.compounds.len();
         self.out.compounds.push(CompoundData { combinator: Combinator::Slotted, start, end: start, default: None, argument_end: start });
@@ -284,7 +293,7 @@ impl<'c> Reader<'c> {
             if one.kind() == Kind::Whitespace || combinator_of(one).is_some() || slotted(tokens.as_slice(), at).is_some() {
                 return Err(bad);
             }
-            let (simple, after) = self.simple(tokens.as_slice(), at, at == 0, job, complex, compound)?;
+            let (simple, after) = self.simple(tokens.as_slice(), at, at == 0, inner, complex, compound)?;
             if let Simple::PseudoElement(_) = &simple {
                 return Err(bad);
             }
@@ -602,7 +611,8 @@ impl<'c> Reader<'c> {
         }
         let list = self.jobs.len();
         let is_in_has = job.is_in_has || role == Role::Of(ListKind::Has);
-        self.jobs.push(Job { values, role, depth: job.depth.saturating_add(1), is_in_has, complex, compound });
+        let is_compound = role == Role::Of(ListKind::Host) || (job.is_compound && is_of_any_namespace(role));
+        self.jobs.push(Job { values, role, depth: job.depth.saturating_add(1), is_in_has, is_compound, complex, compound });
         Ok(list)
     }
 
@@ -636,7 +646,7 @@ impl<'c> Reader<'c> {
                 *place = heaviest;
             }
             if index == 0 {
-                return first_of(wrong, self.tangled());
+                return wrong;
             }
             if wrong.is_some() && !is_forgiving(list.role) {
                 if let Some(owner) = self.jobs.get(index) {
@@ -676,30 +686,70 @@ impl<'c> Reader<'c> {
         total
     }
 
+    /// Splits each selector with `::slotted()` into that of the slot and that of the argument.
+    fn halve(&mut self) {
+        for index in 0..self.out.len() {
+            let Some(complex) = self.out.complexes.get(index) else { break };
+            let (start, end) = (complex.start, complex.end);
+            let Some(last) = end.checked_sub(1) else { continue };
+            if !self.is_slotted(last) {
+                continue;
+            }
+            let halves = self.out.complexes.len();
+            for (start, end) in [(start, last), (last, end)] {
+                self.out.complexes.push(ComplexData {
+                    start,
+                    end,
+                    forgiven: None,
+                    weight: Specificity::ZERO,
+                    pseudo_element: None,
+                    lists: Vec::new(),
+                    needs: Needs { siblings: false, below: 0, later: false, all: false },
+                    is_walkable: false,
+                    halves: None,
+                    has_host: false,
+                });
+            }
+            if let Some(complex) = self.out.complexes.get_mut(index) {
+                complex.halves = Some(halves);
+            }
+        }
+    }
+
+    /// The selector that a list is asked with, if what it is in counts, and whether it is in the last compound of that which it is in.
+    fn owner_of(&self, job: Job<'c>, tops: &[Option<usize>]) -> (Option<usize>, bool) {
+        let owner = tops.get(job.complex).copied().flatten();
+        let Some(complex) = self.out.complexes.get(job.complex) else { return (owner, false) };
+        let behind = job.compound.saturating_add(1);
+        match complex.halves {
+            Some(slot) if behind < complex.end => (Some(slot), behind.saturating_add(1) == complex.end),
+            Some(slot) => (Some(slot.saturating_add(1)), true),
+            None => (owner, behind == complex.end),
+        }
+    }
+
     /// With all known that is wrong: keeps the text of what was forgiven, tells each selector which lists are within it, and what of a tree it
     /// has to see.
     fn finish(&mut self) {
-        // For each selector, the one of the first list that it is within, if it counts; and for each list, whether it is asked of the element itself.
+        // For each selector, the one that it is asked with, if it counts; and for each list, whether it is asked of the element itself.
         let mut tops: Vec<Option<usize>> = Vec::new();
         for _ in 0..self.out.complexes.len() {
             tops.push(None);
         }
+        self.halve();
         let mut is_asked: Vec<bool> = Vec::new();
         for index in 0..self.out.lists.len() {
             let Some(&list) = self.out.lists.get(index) else { break };
             let Some(&job) = self.jobs.get(index) else { break };
-            let owner = tops.get(job.complex).copied().flatten();
-            let is_last = match self.out.complexes.get(job.complex) {
-                Some(complex) => job.compound.saturating_add(1) == complex.end,
-                None => false,
-            };
+            let (owner, is_last) = self.owner_of(job, tops.as_slice());
             // The list that the owner is in is one of those before.
             let is_owner_asked = match self.list_of(index, job.complex) {
                 Some(outer) => is_asked.get(outer).copied().unwrap_or(false),
                 None => false,
             };
+            let is_host = list.role == Role::Of(ListKind::Host);
             let is_here = index == 0 || (is_last && is_owner_asked);
-            is_asked.push(is_here && !matches!(list.role, Role::Of(ListKind::Has) | Role::Nth { .. }));
+            is_asked.push(is_host || (is_here && !matches!(list.role, Role::Of(ListKind::Has) | Role::Nth { .. })));
             if index > 0 && owner.is_none() {
                 // It is in something that was left out.
                 continue;
@@ -719,7 +769,8 @@ impl<'c> Reader<'c> {
                     continue;
                 }
                 if let Some(place) = tops.get_mut(complex) {
-                    *place = if index == 0 { Some(complex) } else { owner };
+                    // The host is asked about the argument of a `:host()` in its own tree, and once.
+                    *place = if index == 0 || is_host { Some(complex) } else { owner };
                 }
             }
             if index == 0 {
@@ -729,6 +780,7 @@ impl<'c> Reader<'c> {
             if let Some(top) = if index == 0 { None } else { owner } {
                 if let Some(data) = self.out.complexes.get_mut(top) {
                     data.lists.push(index);
+                    data.has_host = data.has_host || is_host;
                     data.needs.siblings = data.needs.siblings || siblings || later || matches!(list.role, Role::Nth { .. });
                     if list.role == Role::Of(ListKind::Has) {
                         data.needs.below = data.needs.below.max(below);
@@ -738,9 +790,48 @@ impl<'c> Reader<'c> {
                 }
             }
         }
-        for index in 0..self.out.len() {
-            self.order(index);
+        for index in 0..self.out.complexes.len() {
+            // A half is its own.
+            if tops.get(index).copied().unwrap_or(Some(index)) == Some(index) {
+                self.order(index);
+            }
         }
+        // The lists within a list come behind it.
+        for index in (0..self.out.lists.len()).rev() {
+            let may_be = self.may_be_host(index);
+            if let Some(list) = self.out.lists.get_mut(index) {
+                list.may_be_host = may_be;
+            }
+        }
+    }
+
+    /// Whether one of the selectors of a list may match a host in its shadow tree, where that of the lists in it is known. It has no features there (Selectors
+    /// Level 4, "Featureless Elements"), so `:host` or `:host()` has to be in the last compound, or a list that may match it, and beside these but `:has()`.
+    fn may_be_host(&self, index: usize) -> bool {
+        let Some(list) = self.out.lists.get(index) else { return false };
+        for place in list.start..list.end {
+            let Some(complex) = self.out.complexes.get(place) else { break };
+            if complex.start == complex.end {
+                continue;
+            }
+            let mut is_named = false;
+            let mut is_bare = true;
+            for simple in self.out.compound_simples(complex.end.saturating_sub(1)) {
+                match simple {
+                    Simple::PseudoClass(PseudoClass::Host) | Simple::List { kind: ListKind::Host, .. } => is_named = true,
+                    Simple::List { kind: ListKind::Has, .. } => {}
+                    Simple::List { list, .. } => match self.out.lists.get(*list) {
+                        Some(inner) if inner.may_be_host => is_named = true,
+                        _ => is_bare = false,
+                    },
+                    _ => is_bare = false,
+                }
+            }
+            if is_named && is_bare {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a list is of `:is()`, `:where()` or `:not()`, and each of its selectors one compound without lists, or left out.
@@ -765,26 +856,6 @@ impl<'c> Reader<'c> {
         true
     }
 
-    /// Whether a list is flat, or of `:host()` with a compound whose lists are flat: an element is asked about it alone.
-    fn is_plain(&self, index: usize) -> bool {
-        let Some(list) = self.out.lists.get(index) else { return false };
-        if list.role != Role::Of(ListKind::Host) {
-            return self.is_flat(index);
-        }
-        let Some(complex) = self.out.complexes.get(list.start) else { return false };
-        for simple in self.out.compound_simples(complex.start) {
-            let is_fine = match simple {
-                Simple::List { list, .. } => self.is_flat(*list),
-                Simple::Nth { list, .. } => list.is_none(),
-                _ => true,
-            };
-            if !is_fine {
-                return false;
-            }
-        }
-        true
-    }
-
     /// Whether a compound is the argument of `::slotted()`.
     fn is_slotted(&self, compound: usize) -> bool {
         match self.out.compounds.get(compound) {
@@ -801,45 +872,10 @@ impl<'c> Reader<'c> {
             None => false,
         };
         if !is_one {
-            return self.at_owner(index, SelectorErrorKind::BadArgument);
+            let job = self.jobs.get(index)?;
+            return Some(SelectorError::new(SelectorErrorKind::BadArgument, job.values.range().0));
         }
-        if self.is_plain(index) { None } else { self.at_owner(index, SelectorErrorKind::TooComplex) }
-    }
-
-    /// An error at the place of the selector that a list is in.
-    fn at_owner(&self, list: usize, kind: SelectorErrorKind) -> Option<SelectorError> {
-        let job = self.jobs.get(list)?;
-        Some(SelectorError::new(kind, job.values.range().0))
-    }
-
-    /// What is wrong if a selector with `::slotted()` has lists that are more than compounds: an element and its slot are of two trees, which are not
-    /// looked at as one.
-    fn tangled(&self) -> Option<SelectorError> {
-        let mut wrong: Option<SelectorError> = None;
-        for index in 1..self.out.lists.len() {
-            let Some(job) = self.jobs.get(index) else { break };
-            let Some(complex) = self.out.complexes.get(job.complex) else { continue };
-            let is_within = match complex.end.checked_sub(1) {
-                Some(last) => last >= complex.start && self.is_slotted(last),
-                None => false,
-            };
-            if is_within && !self.is_plain(index) {
-                wrong = first_of(wrong, self.at_owner(index, SelectorErrorKind::TooComplex));
-            }
-        }
-        let Some(list) = self.out.lists.first() else { return wrong };
-        for index in list.start..list.end {
-            let Some(complex) = self.out.complexes.get(index) else { break };
-            let count = complex.end.saturating_sub(complex.start);
-            if count > 64 && self.is_slotted(complex.end.saturating_sub(1)) {
-                let at = match self.items.get(index) {
-                    Some(item) => item.range().0,
-                    None => 0,
-                };
-                wrong = first_of(wrong, Some(SelectorError::new(SelectorErrorKind::TooComplex, at)));
-            }
-        }
-        wrong
+        None
     }
 
     /// The list that a selector is in, one of those before `end`.
@@ -901,7 +937,7 @@ impl<'c> Reader<'c> {
                         siblings = true;
                         later = later || is_has;
                     }
-                    // It is in the first list alone, whose depth nobody asks.
+                    // It is the first of its half.
                     Combinator::Slotted => {}
                 }
             }
@@ -910,20 +946,19 @@ impl<'c> Reader<'c> {
         (siblings, below, later)
     }
 
-    /// Puts the lists within a selector of the first list in their order, the inner ones first, and adds what its own combinators need.
+    /// Puts the lists within a selector that is asked of elements in their order, the inner ones first, and adds what its own combinators need.
     fn order(&mut self, top: usize) {
         let Some(complex) = self.out.complexes.get(top) else { return };
-        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, top, place: 0, is_plain: false };
+        let own = ListData { start: top, end: top.saturating_add(1), role: Role::Whole, top, place: 0, may_be_host: false };
         let (siblings, _, _) = self.reach(own);
         let mut is_walkable = complex.end.saturating_sub(complex.start) <= 64;
         let mut lists: Vec<usize> = Vec::new();
         for &list in complex.lists.iter().rev() {
-            let is_plain = self.is_plain(list);
-            is_walkable = is_walkable && is_plain;
+            let is_host = self.out.lists.get(list).map_or(false, |data| data.role == Role::Of(ListKind::Host));
+            is_walkable = is_walkable && (is_host || self.is_flat(list));
             if let Some(data) = self.out.lists.get_mut(list) {
                 data.top = top;
                 data.place = lists.len();
-                data.is_plain = is_plain;
             }
             lists.push(list);
         }

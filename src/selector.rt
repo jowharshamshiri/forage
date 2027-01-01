@@ -231,11 +231,17 @@ pub(crate) struct ComplexData {
     pub forgiven: Option<String>,
     pub weight: Specificity,
     pub pseudo_element: Option<PseudoElement>,
-    /// For a selector of the first list: the lists within it, the inner ones first, and what it needs.
+    /// For a selector that is asked of elements, one of the first list, a half of one or the argument of a `:host()`: the lists within it, the inner ones
+    /// first, and what it needs.
     pub lists: Vec<usize>,
     pub needs: Needs,
     /// Whether a walk from the element answers it (`Finder::walk`): every list in it is plain, and it has 64 compounds at most.
     pub is_walkable: bool,
+    /// For a selector with `::slotted()`: the selector of its slot, and behind that the one of its argument. They are in no list, and have its compounds.
+    /// An element and its slot are of two trees, so each is asked in its own.
+    pub halves: Option<usize>,
+    /// Whether a `:host()` is among its `lists`.
+    pub has_host: bool,
 }
 
 /// Whose argument a list is.
@@ -252,11 +258,11 @@ pub(crate) struct ListData {
     pub start: usize,
     pub end: usize,
     pub role: Role,
-    /// The selector of the first list that it is within, and where it is in the `lists` of that.
+    /// The selector that it is asked with, and where it is in the `lists` of that.
     pub top: usize,
     pub place: usize,
-    /// Whether each of its selectors is one compound without lists, for `:is()`, `:where()` and `:not()`. Then it is asked of an element alone.
-    pub is_plain: bool,
+    /// Whether one of its selectors may match a host in its shadow tree: its last compound has nothing that a host has not there.
+    pub may_be_host: bool,
 }
 
 /// A list of selectors, such as `a:hover, .b > c`. `to_string` writes it as CSSOM does, which reads back as the same.

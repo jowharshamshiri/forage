@@ -28,9 +28,6 @@ pub enum SelectorErrorKind {
     BadArgument,
     /// `:has()` within `:has()`.
     NestedHas,
-    /// `:host()` or a selector with `::slotted()` has a list within it that is more than compounds without lists, such as `:has()`, or the selector has more
-    /// than 64 compounds.
-    TooComplex,
     /// More than `MAX_NESTING` lists in each other.
     TooDeep,
     /// Numbers of tokens that are no part of the text, or that end within brackets that are opened among them.
@@ -81,7 +78,6 @@ fn selector_text(error: SelectorError) -> &'static str {
         SelectorErrorKind::BadAttribute => "not an attribute selector",
         SelectorErrorKind::BadArgument => "not an argument for this pseudo-class",
         SelectorErrorKind::NestedHas => ":has() within :has()",
-        SelectorErrorKind::TooComplex => "a list of more than compounds in `:host()` or beside `::slotted()`",
         SelectorErrorKind::TooDeep => "too many selector lists in each other",
         SelectorErrorKind::BadRange => "a part that the text does not have",
         SelectorErrorKind::TooLong => "a text that is too long",

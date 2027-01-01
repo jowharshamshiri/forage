@@ -110,8 +110,8 @@ pub const MAX_STEPS: u64 = 268_435_456;
 
 - **Mistakes.** One in a list refuses it all, but `:is()` and `:where()` leave the bad selector out and go on with the rest. It keeps its text for writing, and `has_forgiven` tells that there is one, or an `:is()` with nothing in it. CSS's
   `@supports selector()` holds if `len() == 1 && !has_forgiven()`.
-- **`:host()` and `::slotted()`** take one compound. Within it, and in all of a selector with `::slotted()`, a list is of compounds alone that have no such list themselves: `:not(.a, .b)` may be
-  there, and `:has()` may not. A selector with `::slotted()` has at most 64 compounds. Else the error is `TooComplex`. Only a pseudo-element may follow `::slotted()`.
+- **`:host()` and `::slotted()`** take one compound, and so do `:is()`, `:where()` and `:not()` within them: `:host(:not(a b))` is an error, and `:host(:is(a b, c))` leaves `a b` out. `:has()` and `:nth-child(… of …)` take
+  there what they take elsewhere. Only a pseudo-element may follow `::slotted()`.
 - **Case.** In an HTML document the names of HTML elements and of their attributes have none, nor have the values of 46 attributes that HTML lists, such as `type`. In a document in quirks mode ids and classes have none. All else has.
 - **Namespaces.** `Namespaces` says what prefixes stand for, as `@namespace` does. A default one holds for names without a prefix, and for compounds without a name: `.a` is then `*.a`. The standard leaves out the last compound within
   `:is()`, `:where()` and `:not()`, unless that has a name or a `*`.
@@ -132,8 +132,8 @@ element has the pointer or the focus, and attributes tell the rest.
 something below a shadow root. With the host:
 
 - `:host` is the host, and `:host(.a)` is it if it has the class. In its own shadow tree it has no other features: `div` and `.a` do not match it there, nor does `:not(.b)`. A
-  `:not()` with a `:host` in it says what it says: `:not(:host(.a))`. It is above the topmost elements,
-  so `:host > p` finds those.
+  `:not()` says something of it if one of its selectors could match a host, as in `:not(:host(.a))`, and not in `:not(:host.a)`. With a default namespace, `:host` and `:host()` match it alone and nothing beside them.
+  What is in the `()` is asked of it as an element of its own tree: `:host(:has(p))` looks for a `p` among its own descendants. It is above the topmost elements, so `:host > p` finds those.
 - `::slotted(.a)` is asked of the elements that the tree's slots are assigned, directly or through the slots of other trees: what stands before it speaks of the slot. So `matches_one` on a child of the host tells
   whether a rule of its shadow tree is for it.
 
@@ -159,7 +159,7 @@ What `:scope` is, unless `with_scope` says it for all calls:
 | `Tree(InvalidState)` | The node is no element. `all` and `first` take any node; below a text there is nothing |
 | `TooMuchWork` | The calls of this `Finder` took more steps than it may, all together. Every later call says so too, and `all` gives no part of an answer |
 
-**`SelectorErrorKind`** tells what is wrong with a selector: `Empty`, `Unexpected`, `UnknownPseudoClass`, `UnknownPseudoElement`, `MisplacedPseudoElement`, `UndeclaredPrefix`, `BadAttribute`, `BadArgument`, `NestedHas`, `TooComplex`, `TooDeep`, `BadRange`, `TooLong`. It is the first in the text.
+**`SelectorErrorKind`** tells what is wrong with a selector: `Empty`, `Unexpected`, `UnknownPseudoClass`, `UnknownPseudoElement`, `MisplacedPseudoElement`, `UndeclaredPrefix`, `BadAttribute`, `BadArgument`, `NestedHas`, `TooDeep`, `BadRange`, `TooLong`. It is the first in the text.
 
 **`is_disabled` and `is_rtl`** are `:disabled` and `:dir(rtl)` without a selector.
 
@@ -193,7 +193,7 @@ A step is about one look at one element, by one simple selector or one combinato
 | `:is(:is(:is(:is(* *) *) *) *) *`; `:not(:not(:not(q *) *) *)` | 39 ms; 57 ms |
 
 - **Reading and writing** take time as the text is long: 10,000 compounds 2 ms.
-- **Memory:** a `Finder` that has looked at a whole tree keeps about 100 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector that is kept has no room to spare: `p` takes about 520 bytes, `.item > a:hover` 1,130, and a long one 144 for each simple one. `conformance/run.sh` measures it: by how much the memory of a process grows as it reads 100,000 of them, and one of 1,000,000 classes.
+- **Memory:** a `Finder` that has looked at a whole tree keeps about 100 bytes for each node and one bit for each selector that `matches_one` was asked about. While it works on a selector, each list within that takes a bit for each node too. A selector that is kept has no room to spare: `p` takes about 520 bytes, `.item > a:hover` 1,180, and a long one 144 for each simple one. `conformance/run.sh` measures it: by how much the memory of a process grows as it reads 100,000 of them, and one of 1,000,000 classes.
 - **`MAX_NESTING`:** 32 lists of selectors in each other. One more is an error, which `:is()` forgives. nest's own limit on depth is 256.
 
 ## What is proved
@@ -209,13 +209,13 @@ A step is about one look at one element, by one simple selector or one combinato
   | Files | Run | Left out or changed |
   |---|---|---|
   | `dom/nodes/selectors.js` with its page: 34 bad selectors, and 198 of 207 good ones, below a document, an element in it, one alone and a fragment, as HTML and as XHTML | 1,556 cases | 9 rows with names that forage refuses: `:lang`, `::first-line`, `::first-letter`. For 2 the standard has moved: `:empty` allows white space. The page's tree is made of its XHTML twin |
-  | 20 of `css/selectors/parsing` | 331 | 17 lines with `::part()` or `:lang()`, with `:has()` and `::slotted()` together, or with a combinator in a list within `:host()`. The file on `::part()` is not here |
+  | 20 of `css/selectors/parsing` | 335 | 13 lines with `::part()` or `:lang()`. The file on `::part()` is not here |
   | 4 of `css/selectors` that list what is found: `has-basic`, `has-relative-argument`, `has-argument-with-explicit-scope`, `is-where-basic` | 81 | The other pages need styles or a script |
 
 - The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees, and 4,000 with all four combinators on 500 trees of equal siblings.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 199 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 215 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
@@ -225,7 +225,7 @@ states. A program built with proofs off has only the tests.
 [Selectors Level 4](https://drafts.csswg.org/selectors-4/), the editor's draft in [csswg-drafts](https://github.com/w3c/csswg-drafts) at `fbcb8f4a4c3f7dbd37fece6253854d61ec59d34a`; for what HTML says of its elements the HTML Standard, and for writing CSSOM. Where it differs:
 
 - The limits, and the names that it refuses.
-- `:host()` and `::slotted()` take no `:has()` and no selectors with combinators in their lists, as said above.
+- What `:is()`, `:where()` and `:not()` take within `:host()` and `::slotted()`, as said above and as browsers do.
 - An item that `:is()` forgave is written as it was, as browsers do; the standard drops it.
 
 ## What it does not do

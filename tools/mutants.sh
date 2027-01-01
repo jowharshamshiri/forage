@@ -236,10 +236,10 @@ mutant dir-half half_a_surrogate_pair_is_left_to_right facts.rt '            Som
 mutant offset-reset headings_match_with_their_offsets facts.rt '                offset = 0;' ''
 mutant offset-most headings_match_with_their_offsets facts.rt '.min(9) as i64' '.min(99) as i64'
 mutant offset-minus headings_match_with_their_offsets facts.rt 'if is_minus && value != Some(0) { None } else { value }' 'value'
-mutant child-as-descendant random_selectors_match_what_the_standard_says region.rt 'Combinator::Child | Combinator::Slotted => column.has(entry.parent),' 'Combinator::Child | Combinator::Slotted => column.has(entry.parent) || out.has(entry.parent),'
+mutant child-as-descendant random_selectors_match_what_the_standard_says region.rt 'Combinator::Child => column.has(entry.parent),' 'Combinator::Child | Combinator::Slotted => column.has(entry.parent) || out.has(entry.parent),'
 mutant descendant-as-child random_selectors_match_what_the_standard_says region.rt 'Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),' 'Combinator::Descendant => column.has(entry.parent),'
 mutant subsequent-as-next siblings_far_apart_are_found region.rt 'Combinator::SubsequentSibling => column.has(entry.previous) || out.has(entry.previous),' 'Combinator::SubsequentSibling => column.has(entry.previous),'
-mutant has-child-deep has_looks_down_and_ahead region.rt 'Combinator::Child | Combinator::Slotted => (entry.parent, false),' 'Combinator::Child | Combinator::Slotted => (entry.parent, true),'
+mutant has-child-deep has_looks_down_and_ahead region.rt 'Combinator::Child => (entry.parent, false),' 'Combinator::Child | Combinator::Slotted => (entry.parent, true),'
 mutant has-deep-child has_looks_down_and_ahead region.rt 'Combinator::Descendant => (entry.parent, true),' 'Combinator::Descendant => (entry.parent, false),'
 mutant has-next-all has_looks_down_and_ahead region.rt 'Combinator::NextSibling => (entry.previous, false),' 'Combinator::NextSibling => (entry.previous, true),'
 mutant previous-top a_fragment_as_the_scope_is_no_element region.rt '            None => self.last_top = at,' '            None => previous = NONE,'
@@ -354,9 +354,9 @@ mutant walk-parent-stays combinators_of_all_kinds_match_among_equal_siblings fin
 ' ''
 mutant walk-left-above combinators_of_all_kinds_match_among_equal_siblings find.rt '                left_any = 0;
 ' ''
-mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && (!matches' 'if false && (!matches'
+mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && !matches' 'if false && !matches'
 mutant walk-uncounted what_walks_leave_out_is_noted_once_they_are_long find.rt 'if self.long <= nodes {' 'if true {'
-mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt ' && (!matches!(scope, Scope::Virtual(_)) || self.is_slotted(selectors, last)) {' ' {'
+mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt 'if complex.is_walkable && !matches!(scope, Scope::Virtual(_)) {' 'if complex.is_walkable {'
 mutant plain-not combinators_and_logic_match find.rt 'self.is_any_of(selectors, *list, element, scope)? != (*kind == ListKind::Not),' 'self.is_any_of(selectors, *list, element, scope)? != false,'
 mutant plain-compounds random_selectors_match_what_the_standard_says parse.rt 'if complex.end.saturating_sub(complex.start) > 1 {' 'if false {'
 mutant plain-lists random_selectors_match_what_the_standard_says parse.rt 'if let Simple::List { .. } | Simple::Nth { list: Some(_), .. } = simple {' 'if let Simple::PseudoElement(_) = simple {'
@@ -387,10 +387,7 @@ mutant host-features a_host_is_matched_in_its_shadow_tree_by_what_names_it find.
                 _ => return Ok(false)," "                // \`:host::before\`
                 Simple::PseudoElement(_) => {}
                 _ => {}"
-mutant host-argument a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt '            _ => facts::matches(facts, meter, sight, simple, host)?,' '            _ => true,'
 mutant host-above a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'Ok(if self.dom.host(parent)? == Some(host) { Some(host) } else { None })' 'Ok(None)'
-mutant host-not a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'if !names_host(&mut self.meter, selectors, *list)? || self.has_host(selectors, *list)? {' 'if self.has_host(selectors, *list)? {'
-mutant host-not-virtual a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'if host.is_some() && has_verdict(selectors, *list, verdicts, at) && names_host(meter, selectors, *list)? =>' 'if host.is_some() && has_verdict(selectors, *list, verdicts, at) =>'
 mutant slotted-slot what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt 'if self.dom.is_slot(element)? && self.dom.containing_shadow_root(element)?.is_some() {' 'if false {'
 mutant host-virtual a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'Simple::PseudoClass(PseudoClass::Host) if host.is_some() => is_named = true,' 'Simple::PseudoClass(PseudoClass::Host) if false => is_named = true,'
 mutant slotted-host what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt '                if self.dom.host(root)? == Some(host) {
@@ -404,7 +401,28 @@ mutant defined custom_elements_are_defined_once_the_program_says_so facts.rt 'Ps
 mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(states.contains(&name.units))' 'Ok(states.len() > 0)'
 mutant slotted-after selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_slotted && !is_pseudo_element_at(tokens.as_slice(), at) {' 'if false {'
 mutant host-one selectors_of_shadow_trees_are_read_and_written parse.rt '        if !is_one {' '        if false {'
-mutant slotted-tangled selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_within && !self.is_plain(index) {' 'if false {'
+mutant host-argument a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'facts.hosts.get(&list).copied().unwrap_or(false)' 'facts.hosts.contains_key(&list)'
+mutant host-not a_not_says_something_of_the_host_only_if_its_argument_could_match_it find.rt 'if !may_be_host(selectors, *list) || self.has_host(selectors, *list)? {' 'if self.has_host(selectors, *list)? {'
+mutant host-not-virtual a_not_says_something_of_the_host_only_if_its_argument_could_match_it find.rt 'has_verdict(selectors, *list, verdicts, at) && may_be_host(selectors, *list) =>' 'has_verdict(selectors, *list, verdicts, at) =>'
+mutant host-bare a_not_says_something_of_the_host_only_if_its_argument_could_match_it parse.rt '            if is_named && is_bare {' '            if is_named {'
+mutant host-named a_not_says_something_of_the_host_only_if_its_argument_could_match_it parse.rt '            if is_named && is_bare {' '            if is_bare {'
+mutant host-last a_not_says_something_of_the_host_only_if_its_argument_could_match_it parse.rt 'self.out.compound_simples(complex.end.saturating_sub(1)) {' 'self.out.compound_simples(complex.start) {'
+mutant host-in-lists a_not_says_something_of_the_host_only_if_its_argument_could_match_it parse.rt 'Some(inner) if inner.may_be_host => is_named = true,' 'Some(inner) if false && inner.may_be_host => is_named = true,'
+mutant host-default a_default_namespace_holds_for_a_host_unless_it_is_named_alone find.rt '        if is_in_foreign_default(selectors, index) {' '        if false {'
+mutant host-default-virtual a_default_namespace_holds_for_a_host_unless_it_is_named_alone find.rt 'if host.is_some() && !is_scope && is_in_foreign_default(selectors, compound) {' 'if false {'
+mutant host-alone a_default_namespace_holds_for_a_host_unless_it_is_named_alone find.rt 'Simple::List { kind: ListKind::Host, .. } | Simple::PseudoElement(_));' 'Simple::PseudoElement(_));'
+mutant host-own-tree lists_within_host_and_slotted_ask_of_the_elements_own_tree find.rt '            self.host = None;
+' ''
+mutant host-whole lists_within_host_and_slotted_ask_of_the_elements_own_tree parse.rt 'if index == 0 || is_host { Some(complex) }' 'if index == 0 { Some(complex) }'
+mutant slotted-slot-half lists_within_host_and_slotted_ask_of_the_elements_own_tree parse.rt 'Some(slot) if behind < complex.end => (Some(slot),' 'Some(slot) if behind < complex.end => (Some(slot.saturating_add(1)),'
+mutant slotted-argument-half lists_within_host_and_slotted_ask_of_the_elements_own_tree parse.rt 'Some(slot) => (Some(slot.saturating_add(1)), true),' 'Some(slot) => (Some(slot), true),'
+mutant slotted-long what_is_slotted_is_found_however_long_it_was_asked find.rt 'Some(found) => self.ask_in_tree(slot, found, scope, true),' 'Some(_) => self.ask_in_tree(slot, element, scope, true),'
+mutant slotted-argument what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt 'if !self.ask_in_tree(slot.saturating_add(1), element, scope, true)? {' 'if false {'
+mutant host-compounds selectors_of_shadow_trees_are_read_and_written parse.rt 'if job.is_compound && self.out.compounds.len() > first.saturating_add(1) {' 'if false {'
+mutant host-compounds-inner selectors_of_shadow_trees_are_read_and_written parse.rt ' || (job.is_compound && is_of_any_namespace(role));' ';'
+mutant slotted-compounds selectors_of_shadow_trees_are_read_and_written parse.rt '        inner.is_compound = true;
+' ''
+mutant host-place a_host_is_not_taken_for_an_element_of_its_own_tree_once_that_is_noted find.rt 'if self.host == Some(element) { notes.host } else { notes.places.get(&element).copied() }' 'notes.places.get(&element).copied()'
 mutant slotted-weight selectors_are_weighed parse.rt 'total = total.plus(Specificity::new(0, 0, 1));' ''
 
 status=0

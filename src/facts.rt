@@ -58,6 +58,8 @@ pub(crate) struct Facts {
     focus: Option<Vec<NodeId>>,
     /// The element with the focus and the hosts around it.
     focused: Option<Vec<NodeId>>,
+    /// By the list of a `:host()`: whether the host matches it.
+    pub hosts: HashMap<usize, bool>,
     kept: Option<Box<Kept>>,
 }
 
@@ -87,7 +89,7 @@ pub(crate) struct Sight<'a> {
 
 impl Facts {
     pub fn new() -> Facts {
-        Facts { hover: None, active: None, focus: None, focused: None, kept: None }
+        Facts { hover: None, active: None, focus: None, focused: None, hosts: HashMap::new(), kept: None }
     }
 
     fn kept(&mut self) -> &mut Kept {

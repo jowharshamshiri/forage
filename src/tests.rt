@@ -1999,6 +1999,150 @@ fn what_slots_are_assigned_is_matched_from_the_shadow_tree() {
     assert!(Finder::new(&far, &t.dom).with_host(section).matches_one(0, two) == Ok(true) && Finder::new(&far, &t.dom).with_host(host).matches_one(0, two) == Ok(false));
 }
 
+/// A host `#host` with three times `count` children `b`, the first two of each three `.x` and the first with an `i` in it, whose slot is `depth` elements below the
+/// `.a` that its shadow tree begins with.
+#[partial]
+#[unconfined]
+fn hosted_row(count: usize, depth: usize) -> (Tree, NodeId) {
+    let mut t = tree(repeated("<html><body><div id=host>", "<b class=x><i></i></b><b class=x></b><b></b>", count, "</div></body></html>").as_str());
+    let host = by_id(&t.dom, t.document, "host");
+    let root = t.dom.attach_shadow(host, ShadowInit { is_open: true, delegates_focus: false, manual_slots: false, clonable: false, serializable: false }).ok().unwrap();
+    let mut inner = String::from("<div class=a>");
+    for _ in 0..depth {
+        inner.push_str("<div>");
+    }
+    inner.push_str("<slot></slot>");
+    for _ in 0..depth {
+        inner.push_str("</div>");
+    }
+    inner.push_str("</div>");
+    fill(&mut t.dom, t.document, root, inner.as_str());
+    (t, host)
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn what_is_slotted_is_found_however_long_it_was_asked() {
+    // The slot is so deep that each question is a long one: together they take more steps than there are nodes, and the answers stay the same.
+    let (t, host) = hosted_row(60, 100);
+    let children = t.dom.children(host).ok().unwrap().to_vec();
+    for (text, each) in [
+        (".a ::slotted(b)", [true, true, true]), (".a ::slotted(.x)", [true, true, false]), (".z ::slotted(b)", [false, false, false]),
+        (".a ::slotted(:has(i))", [true, false, false]), (".a ::slotted(:not(:has(i)))", [false, true, true]), ("div::slotted(b)", [false, false, false]),
+        (".a:has(slot) ::slotted(b)", [true, true, true]), (".a:has(p) ::slotted(b)", [false, false, false]), (":host > ::slotted(b)", [false, false, false]),
+    ] {
+        let selectors = read(text);
+        let mut finder = Finder::new(&selectors, &t.dom).with_host(host);
+        for (at, &child) in children.iter().enumerate() {
+            if finder.matches_one(0, child) != Ok(each.get(at % 3).copied().unwrap()) {
+                eprintln!("{text}: wrong of child {at}");
+                panic!("wrong of what is slotted")
+            }
+        }
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_host_is_not_taken_for_an_element_of_its_own_tree_once_that_is_noted() {
+    let (t, host) = hosted_row(60, 1);
+    let selectors = read(":has(i)");
+    let mut finder = Finder::new(&selectors, &t.dom).with_host(host);
+    for _ in 0..4 {
+        // `html` and `body`, and the 60 that have one. The host has none of its own in its shadow tree.
+        assert!(finder.all(t.document).ok().unwrap().len() == 62 && finder.matches(host) == Ok(false));
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn lists_within_host_and_slotted_ask_of_the_elements_own_tree() {
+    let (t, host, root) = hosted();
+    let says = |text: &str, wanted: &str| {
+        let got = styled(&t, host, root, text);
+        if got.as_str() != wanted {
+            eprintln!("{text}: matched \"{got}\", not \"{wanted}\"");
+            panic!("wrong elements")
+        }
+    };
+    says("::slotted(:has(u))", "l2");
+    says("::slotted(:not(:has(u)))", "l1");
+    says("::slotted(:has(+ b))", "l1");
+    // What is in the shadow tree is not below its host, nor is the slot around what it is assigned.
+    says(":host(:has(u))", "host");
+    says(":host(:has(p))", "");
+    says(":host(:has(> #l1 + b)) #p", "p");
+    says(":host(:not(:has(p))) #p", "p");
+    says("::slotted(:nth-child(1 of b))", "l2");
+    says("::slotted(:nth-last-child(2 of b, i))", "l1");
+    says(":host(:nth-child(1 of .big)) #p", "p");
+    says(":host(:nth-child(2 of .big)) #p", "");
+    says("::slotted(:is(:not(:is(b))))", "l1");
+    says(":host(:is(:not(:is(.small), .zz))) #p", "p");
+    // What is asked of the slot may look around it in the shadow tree.
+    says("slot:has(+ p)::slotted(*)", "l1");
+    says("section:has(slot) > ::slotted(*)", "l2");
+    says("section:has(u) > ::slotted(*)", "");
+    says(":is(div > slot)::slotted(*)", "l1");
+    says(":host(:has(u)) div:has(p) > ::slotted(:not(:has(u)))", "l1");
+    // A selector with a combinator in a forgiving list is left out there, and the others of the list count.
+    says(":host(:is(body .big, .big))", "host");
+    says(":host(:is(body .big))", "");
+    says("::slotted(:where(div > b, i))", "l1");
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_not_says_something_of_the_host_only_if_its_argument_could_match_it() {
+    let (t, host, root) = hosted();
+    for (not, wanted) in [
+        // No selector with these can match a host, whatever it is like, so nothing is said of it.
+        (":host.zz", ""), (".zz:host", ""), (":host > .zz", ""), ("div", ""), (":has(.zz)", ""), (":host:is(.zz)", ""), (":is(:host.zz)", ""), (":not(.zz)", ""),
+        // These could.
+        (":host(.zz)", "host"), (":host:has(.zz)", "host"), (":is(.zz, :host(.zz))", "host"), (".zz, :host(.zz)", "host"), (":not(:host)", "host"),
+        // And these do.
+        (":host", ""), (":host(.big)", ""), (":host:has(.x)", ""), (":not(:host(.zz))", ""),
+    ] {
+        for text in [format!(":host:not({not})"), format!(":is(:host):not({not})")] {
+            let got = styled(&t, host, root, text.as_str());
+            if got.as_str() != wanted {
+                eprintln!("{text}: matched \"{got}\", not \"{wanted}\"");
+                panic!("wrong of the host")
+            }
+        }
+        let above = styled(&t, host, root, format!(":not({not}) > section").as_str());
+        if above.as_str() != if wanted == "" { "" } else { "sec" } {
+            eprintln!(":not({not}) > section: matched \"{above}\"");
+            panic!("wrong of the host above others")
+        }
+    }
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_default_namespace_holds_for_a_host_unless_it_is_named_alone() {
+    let (t, host, _) = hosted();
+    let html = "http://www.w3.org/1999/xhtml";
+    for (text, plain, other, own) in [
+        (":host", true, true, true), (":host:host", true, true, true), (":host(.big)", true, false, true), (":host(*|*)", true, true, true), (":host::before", true, true, true),
+        (":is(:host)", true, false, false), (":where(:host)", true, false, false), (":not(:not(:host))", true, false, false), (":host:has(.x)", true, false, false),
+    ] {
+        for (namespace, wanted) in [("", plain), ("urn:other", other), (html, own)] {
+            let namespaces = if namespace == "" { Namespaces::new() } else { Namespaces::new().with_default(namespace) };
+            let selectors = Selectors::parse_with(text, &namespaces).ok().unwrap();
+            if Finder::new(&selectors, &t.dom).with_host(host).matches_one(0, host) != Ok(wanted) {
+                eprintln!("{text} with the default \"{namespace}\": not {wanted}");
+                panic!("wrong of the host")
+            }
+        }
+    }
+}
+
 #[test]
 #[partial]
 #[unconfined]
@@ -2077,7 +2221,11 @@ fn selectors_of_shadow_trees_are_read_and_written() {
     refused(":host()", SelectorErrorKind::Empty, 6);
     refused("a:host(b c)", SelectorErrorKind::BadArgument, 7);
     refused(":host(a, b)", SelectorErrorKind::BadArgument, 6);
-    refused(":host(:has(a))", SelectorErrorKind::TooComplex, 6);
+    writes(":host(:has(a))", ":host(:has(a))");
+    writes(":host(:is(a b, c))::before", ":host(:is(a b, c))::before");
+    writes("::slotted(:where(.a,b+c))", "::slotted(:where(.a, b+c))");
+    refused(":host(:not(a b))", SelectorErrorKind::BadArgument, 11);
+    refused("::slotted(:not(a > b))", SelectorErrorKind::BadArgument, 15);
     refused("::slotted", SelectorErrorKind::UnknownPseudoElement, 0);
     refused("::slotted()", SelectorErrorKind::BadArgument, 0);
     refused("::slotted(a b)", SelectorErrorKind::BadArgument, 0);
@@ -2087,7 +2235,7 @@ fn selectors_of_shadow_trees_are_read_and_written() {
     refused("::slotted(a) b", SelectorErrorKind::MisplacedPseudoElement, 13);
     refused("::slotted(a)::slotted(b)", SelectorErrorKind::MisplacedPseudoElement, 12);
     refused(":not(::slotted(a))", SelectorErrorKind::MisplacedPseudoElement, 5);
-    refused("a:has(b)::slotted(c)", SelectorErrorKind::TooComplex, 6);
+    writes("a:has(b)::slotted(c)", "a:has(b)::slotted(c)");
     refused(":state()", SelectorErrorKind::BadArgument, 0);
     refused(":state(a b)", SelectorErrorKind::BadArgument, 0);
 }
