@@ -27,6 +27,8 @@ pub enum Combinator {
     NextSibling,
     /// `~`
     SubsequentSibling,
+    /// What `::slotted()` stands for: the compound before it is of the slot that the element is assigned to, itself or through other slots.
+    Slotted,
 }
 
 /// What an attribute selector asks of the value.
@@ -73,6 +75,8 @@ pub enum PseudoClass {
     AnyLink,
     Visited,
     Heading,
+    Defined,
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +102,8 @@ pub enum ListKind {
     Where,
     Not,
     Has,
+    /// `:host()`, with one compound as its argument.
+    Host,
 }
 
 /// How much a selector weighs against another: the ids first, then classes, attributes and pseudo-classes, then types and pseudo-elements.
@@ -183,6 +189,8 @@ pub(crate) enum Simple {
     PseudoClass(PseudoClass),
     Dir(Word),
     Heading(Vec<i64>),
+    /// `:state()`
+    State(Word),
     /// `list` is the one behind `of`.
     Nth { kind: NthKind, a: i32, b: i32, list: Option<usize> },
     List { kind: ListKind, list: usize },
@@ -197,6 +205,8 @@ pub(crate) struct CompoundData {
     pub end: usize,
     /// The default namespace, where it holds for this compound though that names no type.
     pub default: Option<Known>,
+    /// After `Slotted`, where the argument of `::slotted()` ends: what follows is of the pseudo-element.
+    pub argument_end: usize,
 }
 
 /// What of the tree around an element decides whether a selector matches it, beside its ancestors.
@@ -442,6 +452,8 @@ pub enum PartKind<'s> {
     Dir(&'s str),
     /// `:heading()` with the levels that it names.
     Heading(&'s [i64]),
+    /// `:state()`
+    State(&'s str),
     /// `:nth-child(an+b)` and the like. `of` is the list behind `of`.
     Nth { kind: NthKind, a: i32, b: i32, of: Option<List<'s>> },
     /// `:is()` and the like.
@@ -461,6 +473,7 @@ impl<'s> Part<'s> {
             Simple::PseudoClass(which) => PartKind::PseudoClass(*which),
             Simple::Dir(name) => PartKind::Dir(name.text.as_str()),
             Simple::Heading(levels) => PartKind::Heading(levels.as_slice()),
+            Simple::State(name) => PartKind::State(name.text.as_str()),
             Simple::Nth { kind, a, b, list } => {
                 let of = match list {
                     Some(index) => Some(List { selectors: self.selectors, index: *index }),

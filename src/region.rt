@@ -18,7 +18,7 @@ pub(crate) struct Entry {
     /// The entries of its parent and of the element before it, if they are there.
     pub parent: usize,
     pub previous: usize,
-    /// It stands for the fragment that is the `:scope`, and is no element.
+    /// It stands for the fragment that is the `:scope`, or for the host of the shadow tree, and is no element there.
     pub is_virtual: bool,
 }
 
@@ -56,7 +56,7 @@ impl Region {
         at
     }
 
-    /// Adds the fragment that is the `:scope`, before anything else.
+    /// Adds the fragment that is the `:scope` or the host, before anything else.
     pub fn add_virtual(&mut self, id: NodeId) -> usize {
         self.entries.push(Entry { id, parent: NONE, previous: NONE, is_virtual: true });
         self.last_children.push(NONE);
@@ -131,7 +131,7 @@ pub(crate) fn right_of(region: &Region, column: &Column, combinator: Combinator)
     for at in 0..region.len() {
         let Some(&entry) = region.entries.get(at) else { break };
         let is_there = match combinator {
-            Combinator::Child => column.has(entry.parent),
+            Combinator::Child | Combinator::Slotted => column.has(entry.parent),
             Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),
             Combinator::NextSibling => column.has(entry.previous),
             Combinator::SubsequentSibling => column.has(entry.previous) || out.has(entry.previous),
@@ -149,7 +149,7 @@ pub(crate) fn left_of(region: &Region, column: &Column, combinator: Combinator) 
     for at in (0..region.len()).rev() {
         let Some(&entry) = region.entries.get(at) else { continue };
         let (relative, goes_on) = match combinator {
-            Combinator::Child => (entry.parent, false),
+            Combinator::Child | Combinator::Slotted => (entry.parent, false),
             Combinator::Descendant => (entry.parent, true),
             Combinator::NextSibling => (entry.previous, false),
             Combinator::SubsequentSibling => (entry.previous, true),

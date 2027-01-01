@@ -189,6 +189,8 @@ impl<'c> Reader<'c> {
         let mut is_waiting = false;
         let mut is_open = false;
         let mut is_closed = false;
+        // Whether `::slotted()` was there: a pseudo-element may follow it, and nothing else.
+        let mut is_slotted = false;
         let mut next: usize = 0;
         for at in 0..tokens.len() {
             if at < next {
@@ -200,7 +202,7 @@ impl<'c> Reader<'c> {
                 continue;
             }
             if let Some(found) = combinator_of(token) {
-                if is_closed {
+                if is_closed || is_slotted {
                     return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
                 }
                 if is_waiting || (self.out.compounds.len() == first && !is_relative) {
@@ -214,10 +216,35 @@ impl<'c> Reader<'c> {
             if is_closed {
                 return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
             }
+            if let Some(argument) = slotted(tokens.as_slice(), at) {
+                if job.role != Role::Whole {
+                    return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
+                }
+                if is_slotted {
+                    return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
+                }
+                if !is_open {
+                    // Nothing is said of the slot.
+                    let start = self.out.simples.len();
+                    self.out.simples.push(Simple::Type { space: Space::Any, shown: Shown::No, name: None, is_implied: true });
+                    let end = start.saturating_add(1);
+                    self.out.compounds.push(CompoundData { combinator, start, end, default: None, argument_end: start });
+                    combinator = Combinator::Descendant;
+                    is_waiting = false;
+                }
+                self.slotted(argument, token, job, complex)?;
+                is_slotted = true;
+                is_open = true;
+                next = at.saturating_add(3);
+                continue;
+            }
+            if is_slotted && !is_pseudo_element_at(tokens.as_slice(), at) {
+                return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
+            }
             let begins = !is_open;
             if begins {
                 let start = self.out.simples.len();
-                self.out.compounds.push(CompoundData { combinator, start, end: start, default: None });
+                self.out.compounds.push(CompoundData { combinator, start, end: start, default: None, argument_end: start });
                 combinator = Combinator::Descendant;
                 is_waiting = false;
                 is_open = true;
@@ -239,6 +266,37 @@ impl<'c> Reader<'c> {
         }
         self.set_defaults(first, job.role);
         Ok(())
+    }
+
+    /// Reads the argument of `::slotted()`, one compound, as the compound after the slot's.
+    fn slotted(&mut self, argument: Values<'c>, token: Token<'c>, job: Job<'c>, complex: usize) -> Result<(), SelectorError> {
+        let bad = error_at(SelectorErrorKind::BadArgument, token);
+        let tokens = parts_of(argument.trimmed());
+        let start = self.out.simples.len();
+        let compound = self.out.compounds.len();
+        self.out.compounds.push(CompoundData { combinator: Combinator::Slotted, start, end: start, default: None, argument_end: start });
+        let mut next: usize = 0;
+        for at in 0..tokens.len() {
+            if at < next {
+                continue;
+            }
+            let Some(&one) = tokens.get(at) else { break };
+            if one.kind() == Kind::Whitespace || combinator_of(one).is_some() || slotted(tokens.as_slice(), at).is_some() {
+                return Err(bad);
+            }
+            let (simple, after) = self.simple(tokens.as_slice(), at, at == 0, job, complex, compound)?;
+            if let Simple::PseudoElement(_) = &simple {
+                return Err(bad);
+            }
+            self.out.simples.push(simple);
+            next = after;
+        }
+        let end = self.out.simples.len();
+        if let Some(data) = self.out.compounds.get_mut(compound) {
+            data.end = end;
+            data.argument_end = end;
+        }
+        if start == end { Err(bad) } else { Ok(()) }
     }
 
     /// Where a default namespace holds: for each compound that names no type, but the last one within `:is()`, `:where()` and `:not()`.
@@ -468,6 +526,13 @@ impl<'c> Reader<'c> {
                 None => Err(bad),
             };
         }
+        if name.is_function("state") {
+            let tokens = parts_of(argument.trimmed());
+            return match tokens.first() {
+                Some(&token) if tokens.len() == 1 && token.kind() == Kind::Ident => Ok(Simple::State(word(token))),
+                _ => Err(bad),
+            };
+        }
         let kind = if name.is_function("is") {
             Some(ListKind::Is)
         } else if name.is_function("where") {
@@ -476,6 +541,8 @@ impl<'c> Reader<'c> {
             Some(ListKind::Not)
         } else if name.is_function("has") {
             Some(ListKind::Has)
+        } else if name.is_function("host") {
+            Some(ListKind::Host)
         } else {
             None
         };
@@ -562,11 +629,14 @@ impl<'c> Reader<'c> {
                     data.weight = weight;
                 }
             }
+            if wrong.is_none() && list.role == Role::Of(ListKind::Host) {
+                wrong = self.host_argument(index);
+            }
             if let Some(place) = weights.get_mut(index) {
                 *place = heaviest;
             }
             if index == 0 {
-                return wrong;
+                return first_of(wrong, self.tangled());
             }
             if wrong.is_some() && !is_forgiving(list.role) {
                 if let Some(owner) = self.jobs.get(index) {
@@ -583,18 +653,22 @@ impl<'c> Reader<'c> {
         let mut total = Specificity::ZERO;
         let Some(data) = self.out.complexes.get(complex) else { return total };
         for compound in data.start..data.end {
+            if self.is_slotted(compound) {
+                total = total.plus(Specificity::new(0, 0, 1));
+            }
             for simple in self.out.compound_simples(compound) {
                 let of_list = |list: usize| -> Specificity { lists.get(list).copied().unwrap_or(Specificity::ZERO) };
                 total = total.plus(match simple {
                     Simple::Type { name: Some(_), .. } | Simple::PseudoElement(_) => Specificity::new(0, 0, 1),
                     Simple::Type { name: None, .. } => Specificity::ZERO,
                     Simple::Id(_) => Specificity::new(1, 0, 0),
-                    Simple::Class(_) | Simple::Attribute { .. } | Simple::PseudoClass(_) | Simple::Dir(_) | Simple::Heading(_) => Specificity::new(0, 1, 0),
+                    Simple::Class(_) | Simple::Attribute { .. } | Simple::PseudoClass(_) | Simple::Dir(_) | Simple::Heading(_) | Simple::State(_) => Specificity::new(0, 1, 0),
                     Simple::Nth { list, .. } => match list {
                         Some(list) => Specificity::new(0, 1, 0).plus(of_list(*list)),
                         None => Specificity::new(0, 1, 0),
                     },
                     Simple::List { kind: ListKind::Where, .. } => Specificity::ZERO,
+                    Simple::List { kind: ListKind::Host, list } => Specificity::new(0, 1, 0).plus(of_list(*list)),
                     Simple::List { list, .. } => of_list(*list),
                 });
             }
@@ -670,7 +744,7 @@ impl<'c> Reader<'c> {
     }
 
     /// Whether a list is of `:is()`, `:where()` or `:not()`, and each of its selectors one compound without lists, or left out.
-    fn is_plain(&self, index: usize) -> bool {
+    fn is_flat(&self, index: usize) -> bool {
         let Some(list) = self.out.lists.get(index) else { return false };
         if !is_of_any_namespace(list.role) {
             return false;
@@ -689,6 +763,83 @@ impl<'c> Reader<'c> {
             }
         }
         true
+    }
+
+    /// Whether a list is flat, or of `:host()` with a compound whose lists are flat: an element is asked about it alone.
+    fn is_plain(&self, index: usize) -> bool {
+        let Some(list) = self.out.lists.get(index) else { return false };
+        if list.role != Role::Of(ListKind::Host) {
+            return self.is_flat(index);
+        }
+        let Some(complex) = self.out.complexes.get(list.start) else { return false };
+        for simple in self.out.compound_simples(complex.start) {
+            let is_fine = match simple {
+                Simple::List { list, .. } => self.is_flat(*list),
+                Simple::Nth { list, .. } => list.is_none(),
+                _ => true,
+            };
+            if !is_fine {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether a compound is the argument of `::slotted()`.
+    fn is_slotted(&self, compound: usize) -> bool {
+        match self.out.compounds.get(compound) {
+            Some(data) => data.combinator == Combinator::Slotted,
+            None => false,
+        }
+    }
+
+    /// What is wrong with the argument of a `:host()`: it is one compound.
+    fn host_argument(&self, index: usize) -> Option<SelectorError> {
+        let list = self.out.lists.get(index)?;
+        let is_one = match self.out.complexes.get(list.start) {
+            Some(complex) => list.end.saturating_sub(list.start) == 1 && complex.end.saturating_sub(complex.start) == 1,
+            None => false,
+        };
+        if !is_one {
+            return self.at_owner(index, SelectorErrorKind::BadArgument);
+        }
+        if self.is_plain(index) { None } else { self.at_owner(index, SelectorErrorKind::TooComplex) }
+    }
+
+    /// An error at the place of the selector that a list is in.
+    fn at_owner(&self, list: usize, kind: SelectorErrorKind) -> Option<SelectorError> {
+        let job = self.jobs.get(list)?;
+        Some(SelectorError::new(kind, job.values.range().0))
+    }
+
+    /// What is wrong if a selector with `::slotted()` has lists that are more than compounds: an element and its slot are of two trees, which are not
+    /// looked at as one.
+    fn tangled(&self) -> Option<SelectorError> {
+        let mut wrong: Option<SelectorError> = None;
+        for index in 1..self.out.lists.len() {
+            let Some(job) = self.jobs.get(index) else { break };
+            let Some(complex) = self.out.complexes.get(job.complex) else { continue };
+            let is_within = match complex.end.checked_sub(1) {
+                Some(last) => last >= complex.start && self.is_slotted(last),
+                None => false,
+            };
+            if is_within && !self.is_plain(index) {
+                wrong = first_of(wrong, self.at_owner(index, SelectorErrorKind::TooComplex));
+            }
+        }
+        let Some(list) = self.out.lists.first() else { return wrong };
+        for index in list.start..list.end {
+            let Some(complex) = self.out.complexes.get(index) else { break };
+            let count = complex.end.saturating_sub(complex.start);
+            if count > 64 && self.is_slotted(complex.end.saturating_sub(1)) {
+                let at = match self.items.get(index) {
+                    Some(item) => item.range().0,
+                    None => 0,
+                };
+                wrong = first_of(wrong, Some(SelectorError::new(SelectorErrorKind::TooComplex, at)));
+            }
+        }
+        wrong
     }
 
     /// The list that a selector is in, one of those before `end`.
@@ -750,6 +901,8 @@ impl<'c> Reader<'c> {
                         siblings = true;
                         later = later || is_has;
                     }
+                    // It is in the first list alone, whose depth nobody asks.
+                    Combinator::Slotted => {}
                 }
             }
             below = below.max(depth);
@@ -780,6 +933,26 @@ impl<'c> Reader<'c> {
             complex.needs.siblings = complex.needs.siblings || siblings;
             complex.is_walkable = is_walkable;
         }
+    }
+}
+
+/// The argument of the `::slotted()` at `at`, if one is there.
+fn slotted<'c>(tokens: &[Token<'c>], at: usize) -> Option<Values<'c>> {
+    if kind_at(tokens, at) != Some(Kind::Colon) || kind_at(tokens, at.saturating_add(1)) != Some(Kind::Colon) {
+        return None;
+    }
+    let &name = tokens.get(at.saturating_add(2))?;
+    if name.is_function("slotted") { name.block() } else { None }
+}
+
+/// Whether two colons are at `at`, or one with the name of a pseudo-element that had one.
+fn is_pseudo_element_at(tokens: &[Token<'_>], at: usize) -> bool {
+    if kind_at(tokens, at) != Some(Kind::Colon) {
+        return false;
+    }
+    match tokens.get(at.saturating_add(1)) {
+        Some(name) => name.kind() == Kind::Colon || name.is_ident("before") || name.is_ident("after"),
+        None => false,
     }
 }
 
@@ -828,7 +1001,7 @@ fn pseudo_element(token: Token<'_>) -> Option<PseudoElement> {
 }
 
 fn pseudo_class(token: Token<'_>) -> Option<PseudoClass> {
-    let known: [(&str, PseudoClass); 22] = [
+    let known: [(&str, PseudoClass); 24] = [
         ("root", PseudoClass::Root),
         ("empty", PseudoClass::Empty),
         ("scope", PseudoClass::Scope),
@@ -851,6 +1024,8 @@ fn pseudo_class(token: Token<'_>) -> Option<PseudoClass> {
         ("any-link", PseudoClass::AnyLink),
         ("visited", PseudoClass::Visited),
         ("heading", PseudoClass::Heading),
+        ("defined", PseudoClass::Defined),
+        ("host", PseudoClass::Host),
     ];
     for (name, which) in known {
         if token.is_ident(name) {

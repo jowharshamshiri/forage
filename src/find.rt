@@ -55,6 +55,7 @@ pub struct Finder<'a> {
     dom: &'a Dom,
     state: Option<&'a State>,
     scope: Option<NodeId>,
+    host: Option<NodeId>,
     meter: Meter,
     facts: Facts,
     /// How many steps all long questions together took. While that is no more than the tree has nodes, it is all that is kept of them.
@@ -72,6 +73,7 @@ impl<'a> Finder<'a> {
             dom,
             state: None,
             scope: None,
+            host: None,
             meter: Meter { spent: 0, limit: MAX_STEPS },
             facts: Facts::new(),
             long: 0,
@@ -92,6 +94,14 @@ impl<'a> Finder<'a> {
     /// right within it, and `:scope` alone nothing.
     pub fn with_scope(mut self, scope: NodeId) -> Finder<'a> {
         self.scope = Some(scope);
+        self
+    }
+
+    /// Makes the selectors those of the shadow tree of this host, as a style sheet of its shadow root has them: `:host` and `:host()` are the host, which
+    /// nothing else matches, and `::slotted()` is asked of what the slots of that tree are assigned. Without it these three match nothing.
+    pub fn with_host(mut self, host: NodeId) -> Finder<'a> {
+        self.host = Some(host);
+        self.notes = None;
         self
     }
 
@@ -137,6 +147,9 @@ impl<'a> Finder<'a> {
         self.dom.element(element)?;
         let Some(simple) = part.selectors.simples.get(part.index) else { return Ok(false) };
         let sight = self.sight(scope);
+        if let Simple::List { kind: ListKind::Host, .. } | Simple::PseudoClass(PseudoClass::Host) = simple {
+            return if self.host == Some(element) { self.is_host(part.selectors, core::slice::from_ref(simple), element, scope) } else { Ok(false) };
+        }
         let list = match simple {
             Simple::List { list, .. } | Simple::Nth { list: Some(list), .. } => *list,
             _ => return facts::matches(&mut self.facts, &mut self.meter, sight, simple, element),
@@ -223,7 +236,7 @@ impl<'a> Finder<'a> {
     }
 
     fn sight(&self, scope: Scope) -> Sight<'a> {
-        Sight { dom: self.dom, state: self.state, scope }
+        Sight { dom: self.dom, state: self.state, scope, host: self.host }
     }
 
     fn notes(&mut self) -> &mut Notes {
@@ -332,11 +345,19 @@ impl<'a> Finder<'a> {
     /// Whether a selector matches an element, from what it can see from there. None if that is the whole tree.
     fn ask_alone(&mut self, selectors: &Selectors, complex: &ComplexData, last: usize, element: NodeId, scope: Scope) -> Result<Option<bool>, FindError> {
         // A fragment as the scope is no element, which a walk does not meet.
-        if complex.is_walkable && !matches!(scope, Scope::Virtual(_)) {
+        if complex.is_walkable && (!matches!(scope, Scope::Virtual(_)) || self.is_slotted(selectors, last)) {
+            if self.host == Some(element) && !self.is_slotted(selectors, last) {
+                // The host is asked as the host, and nothing is above it.
+                return Ok(Some(last == complex.start && self.is_host(selectors, selectors.compound_simples(last), element, scope)?));
+            }
             if !self.is_compound(selectors, last, element, scope)? {
                 return Ok(Some(false));
             }
             return Ok(Some(last == complex.start || self.walk(selectors, complex, element, scope)?));
+        }
+        if self.host == Some(element) {
+            // Where the scope is a fragment, or a list is more than compounds: the whole tree has an entry for the host.
+            return Ok(None);
         }
         // The last compound refuses most elements, and is all that many selectors have.
         let Some(compound) = selectors.compounds.get(last) else { return Ok(Some(false)) };
@@ -370,6 +391,76 @@ impl<'a> Finder<'a> {
         Ok(Some(found.has(at)))
     }
 
+    fn is_slotted(&self, selectors: &Selectors, compound: usize) -> bool {
+        match selectors.compounds.get(compound) {
+            Some(data) => data.combinator == Combinator::Slotted,
+            None => false,
+        }
+    }
+
+    /// Whether the host matches a compound of its shadow tree's selectors: it has no features there but `:host`, `:host()`, and `:is()` and `:where()` of them.
+    fn is_host(&mut self, selectors: &Selectors, simples: &[Simple], host: NodeId, scope: Scope) -> Result<bool, FindError> {
+        let mut is_named = false;
+        for simple in simples {
+            self.meter.spend(1)?;
+            match simple {
+                Simple::PseudoClass(PseudoClass::Host) => is_named = true,
+                Simple::List { kind: ListKind::Host, list } => {
+                    let sight = self.sight(scope);
+                    if !is_like_host(&mut self.facts, &mut self.meter, sight, selectors, *list, host)? {
+                        return Ok(false);
+                    }
+                    is_named = true;
+                }
+                Simple::List { kind: ListKind::Is | ListKind::Where, list } => {
+                    if !self.has_host(selectors, *list)? {
+                        return Ok(false);
+                    }
+                    is_named = true;
+                }
+                // `:host::before`
+                Simple::PseudoElement(_) => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(is_named)
+    }
+
+    /// Whether one of the selectors of a plain list is `:host`.
+    fn has_host(&mut self, selectors: &Selectors, list: usize) -> Result<bool, FindError> {
+        let Some(&list) = selectors.lists.get(list) else { return Ok(false) };
+        for place in list.start..list.end {
+            self.meter.spend(1)?;
+            let Some(complex) = selectors.complexes.get(place) else { break };
+            if complex.start == complex.end {
+                continue;
+            }
+            let simples = selectors.compound_simples(complex.start);
+            if simples.len() > 0 && simples.iter().all(|simple| matches!(simple, Simple::PseudoClass(PseudoClass::Host))) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The slot of the shadow tree of the selectors that an element is assigned to, itself or through the slots of other trees in between.
+    fn slot_of(&mut self, element: NodeId) -> Result<Option<NodeId>, FindError> {
+        let Some(host) = self.host else { return Ok(None) };
+        let mut at = element;
+        // Each slot is further from the element in the flat tree than the one before.
+        for _ in 0..self.dom.live().saturating_add(1) {
+            self.meter.spend(1)?;
+            let Some(slot) = self.dom.assigned_slot(at, false)? else { return Ok(None) };
+            if let Some(root) = self.dom.containing_shadow_root(slot)? {
+                if self.dom.host(root)? == Some(host) {
+                    return Ok(Some(slot));
+                }
+            }
+            at = slot;
+        }
+        Ok(None)
+    }
+
     /// Whether an element matches a compound whose lists are all plain.
     fn is_compound(&mut self, selectors: &Selectors, index: usize, element: NodeId, scope: Scope) -> Result<bool, FindError> {
         let Some(compound) = selectors.compounds.get(index) else { return Ok(false) };
@@ -379,6 +470,8 @@ impl<'a> Finder<'a> {
         let sight = self.sight(scope);
         for simple in selectors.compound_simples(index) {
             let is_match = match simple {
+                // No element but the host is that, and `is_host` asks it.
+                Simple::List { kind: ListKind::Host, .. } => false,
                 Simple::List { kind, list } => self.is_any_of(selectors, *list, element, scope)? != (*kind == ListKind::Not),
                 _ => facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)?,
             };
@@ -389,30 +482,10 @@ impl<'a> Finder<'a> {
         Ok(true)
     }
 
-    /// Whether an element matches one of the selectors of a plain list.
+    /// Whether an element matches one of the selectors of a flat list.
     fn is_any_of(&mut self, selectors: &Selectors, list: usize, element: NodeId, scope: Scope) -> Result<bool, FindError> {
         let sight = self.sight(scope);
-        let Some(&list) = selectors.lists.get(list) else { return Ok(false) };
-        self.meter.spend(1)?;
-        for place in list.start..list.end {
-            self.meter.spend(1)?;
-            let Some(complex) = selectors.complexes.get(place) else { break };
-            if complex.start == complex.end {
-                continue;
-            }
-            let Some(compound) = selectors.compounds.get(complex.start) else { break };
-            let mut is_match = self.is_in_default(compound, element)?;
-            for simple in selectors.compound_simples(complex.start) {
-                is_match = is_match && facts::matches(&mut self.facts, &mut self.meter, sight, simple, element)?;
-                if !is_match {
-                    break;
-                }
-            }
-            if is_match {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        is_any_flat(&mut self.facts, &mut self.meter, sight, selectors, list, element)
     }
 
     /// Whether the compounds before the last one match around an element that the last one matches.
@@ -425,6 +498,7 @@ impl<'a> Finder<'a> {
         let count = complex.end.saturating_sub(complex.start).min(64);
         let mut matched: u64 = 1u64 << (count.saturating_sub(1) % 64);
         let (mut left_next, mut left_any, mut up_next, mut up_any) = (0u64, 0u64, 0u64, 0u64);
+        let mut to_slot: u64 = 0;
         let mut at = element;
         for _ in 0..dom.live().saturating_add(1) {
             if matched & 1 == 1 {
@@ -444,12 +518,23 @@ impl<'a> Finder<'a> {
                     Combinator::SubsequentSibling => left_any = left_any | before,
                     Combinator::Child => up_next = up_next | before,
                     Combinator::Descendant => up_any = up_any | before,
+                    Combinator::Slotted => to_slot = to_slot | before,
                 }
             }
             let mut next: Option<NodeId> = None;
+            let mut is_host = false;
             let mut waiting = left_next | left_any;
             left_next = 0;
-            if waiting != 0 {
+            if to_slot != 0 {
+                // The slot is of another tree: what was waited for before is not there, and there was nothing.
+                waiting = to_slot;
+                to_slot = 0;
+                next = self.slot_of(at)?;
+                if next.is_none() {
+                    return Ok(false);
+                }
+            }
+            if next.is_none() && waiting != 0 {
                 next = facts::previous(&mut self.meter, dom, at)?;
             }
             if next.is_none() {
@@ -458,6 +543,10 @@ impl<'a> Finder<'a> {
                 up_next = 0;
                 if waiting != 0 {
                     next = dom.parent_element(at)?;
+                    if next.is_none() {
+                        next = self.host_above(at)?;
+                        is_host = next.is_some();
+                    }
                 }
             }
             let Some(there) = next else { return Ok(false) };
@@ -470,12 +559,28 @@ impl<'a> Finder<'a> {
                 }
                 let index = waiting.trailing_zeros() as usize;
                 waiting = waiting & waiting.wrapping_sub(1);
-                if self.is_compound(selectors, complex.start.saturating_add(index), at, scope)? {
+                let compound = complex.start.saturating_add(index);
+                let is_match = if is_host {
+                    self.is_host(selectors, selectors.compound_simples(compound), at, scope)?
+                } else {
+                    self.is_compound(selectors, compound, at, scope)?
+                };
+                if is_match {
                     matched = matched | (1u64 << (index % 64));
                 }
             }
+            if is_host {
+                // Nothing is above it.
+                return Ok(matched & 1 == 1);
+            }
         }
         Ok(false)
+    }
+
+    /// The host of the selectors' shadow tree, if `at` is right below its root.
+    fn host_above(&self, at: NodeId) -> Result<Option<NodeId>, FindError> {
+        let (Some(host), Some(parent)) = (self.host, self.dom.parent(at)?) else { return Ok(None) };
+        Ok(if self.dom.host(parent)? == Some(host) { Some(host) } else { None })
     }
 
     fn is_in_default(&mut self, compound: &CompoundData, element: NodeId) -> Result<bool, FindError> {
@@ -505,9 +610,19 @@ impl<'a> Finder<'a> {
 
     /// Fills a region with the whole tree of an element, and gives the element's entry.
     fn whole(&mut self, region: &mut Region, element: NodeId, scope: Scope) -> Result<usize, FindError> {
-        let root = self.dom.root(element)?;
+        // The host is asked about in its shadow tree.
+        let root = match self.host {
+            Some(host) if host == element => match self.dom.shadow_root(host)? {
+                Some(root) => root,
+                None => self.dom.root(element)?,
+            },
+            _ => self.dom.root(element)?,
+        };
+        let host = self.dom.host(root)?;
         let above = if scope == Scope::Virtual(root) {
             region.add_virtual(root)
+        } else if host.is_some() && host == self.host {
+            region.add_virtual(host.unwrap_or(root))
         } else if self.dom.node(root)?.is_element() {
             region.add(root, NONE)
         } else {
@@ -516,7 +631,7 @@ impl<'a> Finder<'a> {
         region.add_below(self.dom, &mut self.meter, root, above, usize::MAX)?;
         let mut at: usize = 0;
         for entry in region.entries.iter() {
-            if entry.id == element {
+            if entry.id == element || (self.host == Some(element) && entry.is_virtual) {
                 break;
             }
             at = at.saturating_add(1);
@@ -541,6 +656,10 @@ impl<'a> Finder<'a> {
         }
         let mut parent = match top {
             Some(root) if scope == Scope::Virtual(root) => region.add_virtual(root),
+            Some(root) => match self.dom.host(root)? {
+                Some(host) if self.host == Some(host) => region.add_virtual(host),
+                _ => NONE,
+            },
             _ => NONE,
         };
         // Down to the element, with the siblings before each.
@@ -633,6 +752,8 @@ fn verdicts_of(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors
             any.join(&found);
         }
         verdicts.push(match list.role {
+            // `is_virtual_match` asks it of the host as an element of its own tree.
+            Role::Of(ListKind::Host) => Column::new(region.len()),
             Role::Whole | Role::Of(ListKind::Is | ListKind::Where | ListKind::Has) => any,
             Role::Of(ListKind::Not) => {
                 let mut others = Column::new(region.len());
@@ -739,7 +860,7 @@ fn compound_column(
         if is_allowed {
             let mut is_match = true;
             if entry.is_virtual {
-                is_match = is_scope(selectors, simples, verdicts, at);
+                is_match = is_virtual_match(facts, meter, sight, selectors, simples, verdicts, (at, entry.id))?;
             } else {
                 if let Some(namespace) = default {
                     is_match = facts::is_namespace(meter, namespace, &sight.dom.element(entry.id)?.namespace)?;
@@ -771,17 +892,85 @@ fn has_verdict(selectors: &Selectors, list: usize, verdicts: &[Column], at: usiz
     }
 }
 
-/// Whether a compound matches the fragment that is the `:scope`. It has no features (Selectors Level 4, "Featureless Elements"): only `:scope`
-/// matches it, an `:is()` or `:where()` with that, and `:has()` beside one of these.
-fn is_scope(selectors: &Selectors, simples: &[Simple], verdicts: &[Column], at: usize) -> bool {
+/// Whether a compound matches the fragment that is the `:scope`, or the host in its shadow tree, at this entry. They have no features (Selectors Level 4,
+/// "Featureless Elements"): only `:scope` matches the one and `:host` and `:host()` the other, an `:is()` or `:where()` with that, and `:has()` beside one of these.
+fn is_virtual_match(
+    facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, simples: &[Simple], verdicts: &[Column], (at, id): (usize, NodeId),
+) -> Result<bool, FindError> {
+    // A shadow root that is the scope is the host as well.
+    let host = match sight.host {
+        Some(host) if host == id || sight.dom.host(id)? == Some(host) => Some(host),
+        _ => None,
+    };
+    let is_scope = sight.scope == Scope::Virtual(id);
     let mut is_named = false;
     for simple in simples {
+        meter.spend(1)?;
         match simple {
-            Simple::PseudoClass(PseudoClass::Scope) => is_named = true,
+            Simple::PseudoClass(PseudoClass::Scope) if is_scope => is_named = true,
+            Simple::PseudoClass(PseudoClass::Host) if host.is_some() => is_named = true,
+            Simple::List { kind: ListKind::Host, list } => {
+                let Some(host) = host else { return Ok(false) };
+                if !is_like_host(facts, meter, sight, selectors, *list, host)? {
+                    return Ok(false);
+                }
+                is_named = true;
+            }
             Simple::List { kind: ListKind::Is | ListKind::Where, list } if has_verdict(selectors, *list, verdicts, at) => is_named = true,
             Simple::List { kind: ListKind::Has, list } if has_verdict(selectors, *list, verdicts, at) => {}
-            _ => return false,
+            Simple::PseudoElement(_) => {}
+            _ => return Ok(false),
         }
     }
-    is_named
+    Ok(is_named)
+}
+
+/// Whether the host, as an element of its own tree, matches the one compound of a `:host()`, whose lists are flat.
+fn is_like_host(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, list: usize, host: NodeId) -> Result<bool, FindError> {
+    let Some(&list) = selectors.lists.get(list) else { return Ok(false) };
+    let Some(complex) = selectors.complexes.get(list.start) else { return Ok(false) };
+    let Some(compound) = selectors.compounds.get(complex.start) else { return Ok(false) };
+    if let Some(namespace) = &compound.default {
+        if !facts::is_namespace(meter, namespace, &sight.dom.element(host)?.namespace)? {
+            return Ok(false);
+        }
+    }
+    for simple in selectors.compound_simples(complex.start) {
+        let is_match = match simple {
+            Simple::List { kind, list } => is_any_flat(facts, meter, sight, selectors, *list, host)? != (*kind == ListKind::Not),
+            _ => facts::matches(facts, meter, sight, simple, host)?,
+        };
+        if !is_match {
+            return Ok(false);
+        }
+    }
+    Ok(complex.start < complex.end)
+}
+
+/// Whether an element matches one of the selectors of a flat list.
+fn is_any_flat(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, list: usize, element: NodeId) -> Result<bool, FindError> {
+    let Some(&list) = selectors.lists.get(list) else { return Ok(false) };
+    meter.spend(1)?;
+    for place in list.start..list.end {
+        meter.spend(1)?;
+        let Some(complex) = selectors.complexes.get(place) else { break };
+        if complex.start == complex.end {
+            continue;
+        }
+        let Some(compound) = selectors.compounds.get(complex.start) else { break };
+        let mut is_match = match &compound.default {
+            Some(namespace) => facts::is_namespace(meter, namespace, &sight.dom.element(element)?.namespace)?,
+            None => true,
+        };
+        for simple in selectors.compound_simples(complex.start) {
+            is_match = is_match && facts::matches(facts, meter, sight, simple, element)?;
+            if !is_match {
+                break;
+            }
+        }
+        if is_match {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

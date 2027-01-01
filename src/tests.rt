@@ -8,7 +8,7 @@ use crate::facts::type_of;
 use crate::selector::{Simple, Space};
 use crate::*;
 use nest::name::{DomString, Namespace, ascii};
-use nest::node::{Attribute, Dom, Exception, Kind, Mode, NodeId};
+use nest::node::{Attribute, Dom, Exception, Kind, Mode, NodeId, ShadowInit};
 use std::sync::Arc;
 use std::vec::Vec;
 
@@ -900,11 +900,12 @@ fn tokens_of_a_sheet_are_read_where_they_are() {
 #[partial]
 #[unconfined]
 fn selectors_are_weighed() {
-    let cases: [(&str, u32, u32, u32); 17] = [
+    let cases: [(&str, u32, u32, u32); 23] = [
         ("*", 0, 0, 0), ("li", 0, 0, 1), ("ul li.red", 0, 1, 2), ("#x a:hover", 1, 1, 1), (":is(#a, .b) p", 1, 0, 1), (":where(#a) p", 0, 0, 1),
         (":not(.a, #b)", 1, 0, 0), (":nth-child(2 of #a, .b)", 1, 1, 0), (":nth-of-type(2)", 0, 1, 0), ("p::before", 0, 0, 2), ("div:has(> .x, #y)", 1, 0, 1),
         ("[a][b=c]:dir(ltr):heading(1)", 0, 4, 0), (":is(.a .b .c, #d)", 1, 0, 0), (":is(.a .b .c, d)", 0, 3, 0), (":is(#a:bogus, b)", 0, 0, 1), (":is()", 0, 0, 0),
-        (":not(:is(:not(.a.b), a a a))", 0, 2, 0),
+        (":not(:is(:not(.a.b), a a a))", 0, 2, 0), (":host", 0, 1, 0), (":host(#a.b)", 1, 2, 0), ("::slotted(*)", 0, 0, 1), ("slot.a::slotted(p#b)", 1, 1, 3),
+        ("::slotted(.a)::before", 0, 1, 2), (":defined:state(x)", 0, 2, 0),
     ];
     for (text, ids, classes, types) in cases {
         let weight = read(text).get(0).unwrap().specificity();
@@ -1176,6 +1177,7 @@ impl<'a> Naive<'a> {
             Combinator::Descendant => left != right && self.dom.is_inclusive_ancestor(left, right).ok().unwrap(),
             Combinator::NextSibling => matches!(places, (Some(x), Some(y)) if x.saturating_add(1) == y),
             Combinator::SubsequentSibling => matches!(places, (Some(x), Some(y)) if x < y),
+            Combinator::Slotted => panic!("another combinator"),
         }
     }
 
@@ -1281,6 +1283,7 @@ impl<'a> Naive<'a> {
             PartKind::Selectors { kind, list } => match kind {
                 ListKind::Is | ListKind::Where => self.any(list, element),
                 ListKind::Not => !self.any(list, element),
+                ListKind::Host => panic!("another list"),
                 ListKind::Has => list.selectors().iter().any(|one| {
                     let compounds = one.compounds();
                     self.elements.iter().any(|&end| self.up_to(compounds.as_slice(), compounds.len().saturating_sub(1), end, Some(element)))
@@ -1868,4 +1871,207 @@ fn a_state_with_many_controls_is_looked_up() {
         assert!(finder.all(t.document).ok().unwrap().len() == count / 2);
         assert!(finder.steps() < (count as u64).saturating_add(1).saturating_mul(10));
     }
+}
+
+// ---- Shadow trees
+
+const INNER: &str = "<div id=top class=t><slot id=one name=n></slot><p id=p class=x></p></div><section id=sec><slot id=rest class=r></slot></section>";
+
+/// A host `#host.big[open]` with two children for its slots, and the shadow tree `INNER`.
+#[partial]
+#[unconfined]
+fn hosted() -> (Tree, NodeId, NodeId) {
+    let mut t = tree("<html id=h><body id=b class=outer><div id=host class=big open><i id=l1 slot=n class=x></i><b id=l2><u id=deep></u></b></div></body></html>");
+    let host = by_id(&t.dom, t.document, "host");
+    let root = t.dom.attach_shadow(host, ShadowInit { is_open: true, delegates_focus: false, manual_slots: false, clonable: false, serializable: false }).ok().unwrap();
+    fill(&mut t.dom, t.document, root, INNER);
+    (t, host, root)
+}
+
+/// The ids of the elements that the selectors match as those of a style sheet in the shadow tree: the host, the tree, and the host's children.
+#[partial]
+#[unconfined]
+fn styled(t: &Tree, host: NodeId, root: NodeId, text: &str) -> String {
+    let selectors = read(text);
+    let mut all: Vec<NodeId> = Vec::new();
+    all.push(host);
+    all.extend(t.dom.descendant_elements(root).ok().unwrap());
+    all.extend(t.dom.descendant_elements(host).ok().unwrap());
+    let mut found: Vec<NodeId> = Vec::new();
+    let mut finder = Finder::new(&selectors, &t.dom).with_host(host);
+    for element in all {
+        if finder.matches_one(0, element).ok().unwrap() {
+            found.push(element);
+        }
+    }
+    ids(&t.dom, found.as_slice())
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_host_is_matched_in_its_shadow_tree_by_what_names_it() {
+    let (t, host, root) = hosted();
+    let says = |text: &str, wanted: &str| {
+        let got = styled(&t, host, root, text);
+        if got.as_str() != wanted {
+            eprintln!("{text}: found \"{got}\", not \"{wanted}\"");
+            panic!("wrong elements")
+        }
+    };
+    says(":host", "host");
+    says(":host(.big)", "host");
+    says(":host(.small)", "");
+    says(":host([open]:not([hidden]))", "host");
+    says(":host(:not(.big, [x]))", "");
+    says(":host(:is(.small, .big)):host", "host");
+    // It has no other features there, and nothing is above or beside it.
+    says(".big", "");
+    says("div", "top");
+    says(":host.big", "");
+    says("*:host", "");
+    says(".outer :host", "");
+    says(":not(.zz)", "top one p sec rest l1 l2 deep");
+    says(":is(:host, p)", "host p");
+    says(":is(:host(.big), .zz)", "host");
+    says(":host > div", "top");
+    says(":host p", "p");
+    says(":host > p", "");
+    says(":host([open]) .t > .x", "p");
+    says(":host(.small) p", "");
+    says(":host > :first-child", "top");
+    says(":host + div", "");
+    // What takes the whole tree knows the host too.
+    says(":host > div:has(> .x)", "top");
+    says(":host(.big) :nth-child(2 of .x, .t, #sec)", "sec");
+    says(":host(.small) div:has(.x)", "");
+    says(":host:has(.x)", "host");
+    says(":host:has(.y)", "");
+    says(":host :is(div p)", "p");
+    // Without its host, or from outside, nobody is one.
+    assert!(!Finder::new(&read(":host, :host(.big), ::slotted(*)"), &t.dom).matches(host).ok().unwrap());
+    expect(&t, ":host", "");
+    expect(&t, "div", "host");
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn what_slots_are_assigned_is_matched_from_the_shadow_tree() {
+    let (mut t, host, root) = hosted();
+    let says = |t: &Tree, host: NodeId, root: NodeId, text: &str, wanted: &str| {
+        let got = styled(t, host, root, text);
+        if got.as_str() != wanted {
+            eprintln!("{text}: found \"{got}\", not \"{wanted}\"");
+            panic!("wrong elements")
+        }
+    };
+    says(&t, host, root, "::slotted(*)", "l1 l2");
+    says(&t, host, root, "::slotted(.x)", "l1");
+    says(&t, host, root, "::slotted(:not(.x, .y))", "l2");
+    says(&t, host, root, "slot::slotted(*)", "l1 l2");
+    says(&t, host, root, ".r::slotted(b)", "l2");
+    says(&t, host, root, "div > slot::slotted(*)", "l1");
+    says(&t, host, root, ":host(.big) section .r::slotted(*)", "l2");
+    says(&t, host, root, ":host(.small) ::slotted(*)", "");
+    says(&t, host, root, "::slotted(u)", "");
+    says(&t, host, root, "::slotted(:first-child)", "l1");
+    let before = read("::slotted(i)::before");
+    let one = by_id(&t.dom, host, "l1");
+    assert!(before.get(0).unwrap().pseudo_element() == Some(PseudoElement::Before) && Finder::new(&before, &t.dom).with_host(host).matches_one(0, one) == Ok(true));
+    // A slot that is itself assigned to one in a deeper tree passes on what it has.
+    let section = by_id(&t.dom, root, "sec");
+    let deeper = t.dom.attach_shadow(section, ShadowInit { is_open: false, delegates_focus: false, manual_slots: false, clonable: false, serializable: false }).ok().unwrap();
+    fill(&mut t.dom, t.document, deeper, "<em id=em><slot id=last></slot></em>");
+    let two = by_id(&t.dom, host, "l2");
+    let far = read("em ::slotted(b)");
+    assert!(Finder::new(&far, &t.dom).with_host(section).matches_one(0, two) == Ok(true) && Finder::new(&far, &t.dom).with_host(host).matches_one(0, two) == Ok(false));
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_search_from_a_shadow_root_knows_its_host_if_it_is_told() {
+    let (t, host, root) = hosted();
+    let found = |text: &str| -> String {
+        let selectors = read(text);
+        ids(&t.dom, Finder::new(&selectors, &t.dom).with_host(host).all(root).ok().unwrap().as_slice())
+    };
+    assert!(found(":host > div").as_str() == "top" && found("*").as_str() == "top one p sec rest" && found(":scope > *").as_str() == "top sec");
+    assert!(found(":host(.small) *").as_str() == "" && found(":host(.big):scope > section").as_str() == "sec" && found(":host").as_str() == "");
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn the_pointer_and_the_focus_are_seen_along_the_flat_tree() {
+    let (t, host, root) = hosted();
+    let deep = by_id(&t.dom, host, "deep");
+    let inner = by_id(&t.dom, root, "p");
+    let state = State::new().with_hover(deep).with_active(deep).with_focus(inner, true);
+    let all = |text: &str| -> String {
+        let selectors = read(text);
+        let mut finder = Finder::new(&selectors, &t.dom).with_state(&state);
+        let mut found: Vec<NodeId> = Vec::new();
+        for node in t.dom.shadow_including_subtree(t.document).ok().unwrap() {
+            if t.dom.node(node).ok().unwrap().is_element() && finder.matches(node).ok().unwrap() {
+                found.push(node);
+            }
+        }
+        ids(&t.dom, found.as_slice())
+    };
+    assert!(all(":hover").as_str() == "h b host sec rest l2 deep" && all(":active").as_str() == "h b host sec rest l2 deep");
+    assert!(all(":focus-within").as_str() == "h b host top p");
+    // A host has the focus while its shadow tree has it.
+    assert!(all(":focus").as_str() == "host p" && all(":focus-visible").as_str() == "host p");
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn custom_elements_are_defined_once_the_program_says_so() {
+    let mut t = tree("<html id=h><x-a id=a></x-a><p id=p></p><p id=q></p><svg:x-b id=s></svg:x-b><font-face id=f></font-face></html>");
+    let (a, q) = (by_id(&t.dom, t.document, "a"), by_id(&t.dom, t.document, "q"));
+    t.dom.set_is(q, Some(ascii(b"x-q"))).ok().unwrap();
+    expect(&t, ":defined", "h p s f");
+    expect(&t, ":not(:defined)", "a q");
+    t.dom.set_custom(a, true).ok().unwrap();
+    t.dom.set_custom(q, true).ok().unwrap();
+    expect(&t, ":defined", "h a p q s f");
+    let mut state = State::new();
+    let mut states: Vec<DomString> = Vec::new();
+    states.push(ascii(b"on"));
+    state.set_custom_states(a, states);
+    assert!(found_with(&t, &state, &read(":state(on)"), t.document).as_str() == "a" && found_with(&t, &state, &read(":state(ON)"), t.document).as_str() == "");
+    assert!(!state.has_same_controls(&State::new()));
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn selectors_of_shadow_trees_are_read_and_written() {
+    writes(":HOST", ":host");
+    writes(":host( .a:not(b,c) )  p", ":host(.a:not(b, c)) p");
+    writes("::slotted( P.a )", "::slotted(P.a)");
+    writes("::slotted(*)::before", "::slotted(*)::before");
+    writes("a > ::slotted(b)", "a > ::slotted(b)");
+    writes("slot.a::SLOTTED(.b):after", "slot.a::slotted(.b)::after");
+    writes(":state( a\\.b ):defined", ":state(a\\.b):defined");
+    writes("::slotted(a", "::slotted(a)");
+    refused(":host()", SelectorErrorKind::Empty, 6);
+    refused("a:host(b c)", SelectorErrorKind::BadArgument, 7);
+    refused(":host(a, b)", SelectorErrorKind::BadArgument, 6);
+    refused(":host(:has(a))", SelectorErrorKind::TooComplex, 6);
+    refused("::slotted", SelectorErrorKind::UnknownPseudoElement, 0);
+    refused("::slotted()", SelectorErrorKind::BadArgument, 0);
+    refused("::slotted(a b)", SelectorErrorKind::BadArgument, 0);
+    refused("::slotted(a, b)", SelectorErrorKind::Unexpected, 11);
+    refused("::slotted(::before)", SelectorErrorKind::BadArgument, 0);
+    refused("::slotted(a).b", SelectorErrorKind::MisplacedPseudoElement, 12);
+    refused("::slotted(a) b", SelectorErrorKind::MisplacedPseudoElement, 13);
+    refused("::slotted(a)::slotted(b)", SelectorErrorKind::MisplacedPseudoElement, 12);
+    refused(":not(::slotted(a))", SelectorErrorKind::MisplacedPseudoElement, 5);
+    refused("a:has(b)::slotted(c)", SelectorErrorKind::TooComplex, 6);
+    refused(":state()", SelectorErrorKind::BadArgument, 0);
+    refused(":state(a b)", SelectorErrorKind::BadArgument, 0);
 }

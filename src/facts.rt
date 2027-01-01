@@ -56,6 +56,8 @@ pub(crate) struct Facts {
     hover: Option<Vec<NodeId>>,
     active: Option<Vec<NodeId>>,
     focus: Option<Vec<NodeId>>,
+    /// The element with the focus and the hosts around it.
+    focused: Option<Vec<NodeId>>,
     kept: Option<Box<Kept>>,
 }
 
@@ -79,11 +81,13 @@ pub(crate) struct Sight<'a> {
     pub dom: &'a Dom,
     pub state: Option<&'a State>,
     pub scope: Scope,
+    /// The host of the shadow tree that the selectors are of.
+    pub host: Option<NodeId>,
 }
 
 impl Facts {
     pub fn new() -> Facts {
-        Facts { hover: None, active: None, focus: None, kept: None }
+        Facts { hover: None, active: None, focus: None, focused: None, kept: None }
     }
 
     fn kept(&mut self) -> &mut Kept {
@@ -171,6 +175,14 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
                 }
             }
             Ok(false)
+        }
+        Simple::State(name) => {
+            let states = match sight.state {
+                Some(state) => state.custom_states(id),
+                None => &[],
+            };
+            meter.spend(states.len())?;
+            Ok(states.contains(&name.units))
         }
         Simple::Nth { kind, a, b, list: None } => {
             let spot = spot(facts, meter, dom, id)?;
@@ -416,11 +428,11 @@ fn pseudo_class(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, which: P
             None => Ok(false),
         },
         PseudoClass::Focus => match sight.state {
-            Some(state) => Ok(state.focus() == Some(id)),
+            Some(state) => Ok(has_focus(&mut facts.focused, dom, state.focus(), id)),
             None => Ok(false),
         },
         PseudoClass::FocusVisible => match sight.state {
-            Some(state) => Ok(state.focus() == Some(id) && state.is_focus_shown()),
+            Some(state) => Ok(state.is_focus_shown() && has_focus(&mut facts.focused, dom, state.focus(), id)),
             None => Ok(false),
         },
         PseudoClass::Target => match sight.state {
@@ -436,18 +448,40 @@ fn pseudo_class(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, which: P
         }
         PseudoClass::Visited => Ok(false),
         PseudoClass::Heading => Ok(heading_rank(dom, id)?.is_some()),
+        PseudoClass::Defined => Ok(dom.element(id)?.is_defined()),
+        // A host is no element of the tree whose selectors ask for it: `Finder` knows it there.
+        PseudoClass::Host => Ok(false),
     }
 }
 
-/// Whether `id` is `end` or one of its ancestors, which `path` keeps.
+/// Whether `id` is the element with the focus or a host around it, whose shadow tree has the focus then; `known` keeps them.
+fn has_focus(known: &mut Option<Vec<NodeId>>, dom: &Dom, focus: Option<NodeId>, id: NodeId) -> bool {
+    let found = known.get_or_insert_with(|| {
+        let mut out: Vec<NodeId> = Vec::new();
+        let mut at = focus;
+        for _ in 0..MAX_DEPTH + 2 {
+            let Some(element) = at else { break };
+            out.push(element);
+            at = match dom.containing_shadow_root(element) {
+                Ok(Some(root)) => dom.host(root).unwrap_or(None),
+                _ => None,
+            };
+        }
+        out
+    });
+    found.contains(&id)
+}
+
+/// Whether `id` is `end` or one of its ancestors in the flat tree, which `path` keeps.
 fn is_on_path(path: &mut Option<Vec<NodeId>>, dom: &Dom, end: Option<NodeId>, id: NodeId) -> bool {
     if path.is_none() {
         let mut found: Vec<NodeId> = Vec::new();
         let mut at = end;
-        for _ in 0..MAX_DEPTH + 2 {
+        // An element is once at most above another there.
+        for _ in 0..dom.live().saturating_add(1) {
             let Some(element) = at else { break };
             found.push(element);
-            at = match dom.parent(element) {
+            at = match dom.flat_parent(element) {
                 Ok(parent) => parent,
                 Err(_) => None,
             };
@@ -846,7 +880,7 @@ fn tree_error(error: FindError) -> Exception {
 /// Whether an element is one that `:disabled` matches. It looks at the element's ancestors each time: to ask it of many elements, use a `Finder`.
 pub fn is_disabled(dom: &Dom, element: NodeId) -> Result<bool, Exception> {
     dom.element(element)?;
-    let sight = Sight { dom, state: None, scope: Scope::Root };
+    let sight = Sight { dom, state: None, scope: Scope::Root, host: None };
     match pseudo_class(&mut Facts::new(), &mut unlimited(), sight, PseudoClass::Disabled, element) {
         Ok(found) => Ok(found),
         Err(error) => Err(tree_error(error)),
@@ -857,7 +891,7 @@ pub fn is_disabled(dom: &Dom, element: NodeId) -> Result<bool, Exception> {
 /// `auto`: to ask it of many elements, use a `Finder`.
 pub fn is_rtl(dom: &Dom, state: &State, element: NodeId) -> Result<bool, Exception> {
     dom.element(element)?;
-    let sight = Sight { dom, state: Some(state), scope: Scope::Root };
+    let sight = Sight { dom, state: Some(state), scope: Scope::Root, host: None };
     match is_right_to_left(&mut Facts::new(), &mut unlimited(), sight, element) {
         Ok(found) => Ok(found),
         Err(error) => Err(tree_error(error)),

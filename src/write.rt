@@ -47,8 +47,17 @@ fn push_complex(out: &mut String, selectors: &Selectors, complex: &ComplexData, 
     }
     for index in complex.start..complex.end {
         let is_first = index == complex.start;
+        let is_slotted = match selectors.compounds.get(index) {
+            Some(compound) => compound.combinator == Combinator::Slotted,
+            None => false,
+        };
+        // The slot goes unsaid if nothing is asked of it.
+        let is_bare = match selectors.compounds.get(index.saturating_add(1)) {
+            Some(next) => index.saturating_add(1) < complex.end && next.combinator == Combinator::Slotted && is_unsaid(selectors.compound_simples(index)),
+            None => false,
+        };
         if let Some(compound) = selectors.compounds.get(index) {
-            if !is_first {
+            if !is_first && !is_slotted {
                 out.push(' ');
             }
             // Only the first compound within `:has()` has one of these.
@@ -57,12 +66,30 @@ fn push_complex(out: &mut String, selectors: &Selectors, complex: &ComplexData, 
                 Combinator::Child => "> ",
                 Combinator::NextSibling => "+ ",
                 Combinator::SubsequentSibling => "~ ",
+                Combinator::Slotted => "::slotted(",
             });
+            if is_bare {
+                continue;
+            }
+            let simples = selectors.compound_simples(index);
+            let argument = compound.argument_end.saturating_sub(compound.start);
+            let mut at: usize = 0;
+            for simple in simples {
+                push_simple(out, simple, if is_slotted { argument == 1 } else { simples.len() == 1 }, written);
+                at = at.saturating_add(1);
+                if is_slotted && at == argument {
+                    out.push(')');
+                }
+            }
         }
-        let simples = selectors.compound_simples(index);
-        for simple in simples {
-            push_simple(out, simple, simples.len() == 1, written);
-        }
+    }
+}
+
+/// Whether a compound is the `*` that nobody wrote.
+fn is_unsaid(simples: &[Simple]) -> bool {
+    match simples.first() {
+        Some(Simple::Type { shown: Shown::No, name: None, is_implied: true, .. }) => simples.len() == 1,
+        _ => false,
     }
 }
 
@@ -131,6 +158,11 @@ fn push_simple(out: &mut String, simple: &Simple, is_alone: bool, written: &Vec<
             }
             out.push(')');
         }
+        Simple::State(name) => {
+            out.push_str(":state(");
+            out.push_str(escape_ident(name.text.as_str()).as_str());
+            out.push(')');
+        }
         Simple::Nth { kind, a, b, list } => {
             out.push_str(match kind {
                 NthKind::Child => ":nth-child(",
@@ -151,6 +183,7 @@ fn push_simple(out: &mut String, simple: &Simple, is_alone: bool, written: &Vec<
                 ListKind::Where => ":where(",
                 ListKind::Not => ":not(",
                 ListKind::Has => ":has(",
+                ListKind::Host => ":host(",
             });
             push_list(out, *list, written);
             out.push(')');
@@ -224,5 +257,7 @@ fn pseudo_class_name(which: PseudoClass) -> &'static str {
         PseudoClass::AnyLink => "any-link",
         PseudoClass::Visited => "visited",
         PseudoClass::Heading => "heading",
+        PseudoClass::Defined => "defined",
+        PseudoClass::Host => "host",
     }
 }
