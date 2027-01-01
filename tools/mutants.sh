@@ -58,14 +58,16 @@ mutant relative-combinator has_looks_down_and_ahead parse.rt '(self.out.compound
 mutant last-combinator what_is_no_selector_is_refused_with_its_place parse.rt 'if is_waiting || self.out.compounds.len() == first {' 'if self.out.compounds.len() == first {'
 mutant combinator-again combinators_and_logic_match parse.rt '                combinator = Combinator::Descendant;
                 is_waiting' '                is_waiting'
-mutant after-element-combinator what_is_no_selector_is_refused_with_its_place parse.rt '                if is_closed {
-                    return' '                if false {
+mutant after-element-combinator what_is_no_selector_is_refused_with_its_place parse.rt '                if is_closed || is_slotted {
+                    return' '                if is_slotted {
                     return'
 mutant after-element what_is_no_selector_is_refused_with_its_place parse.rt '            if is_closed {
                 return Err(error_at(SelectorErrorKind::MisplacedPseudoElement, token));
             }
-            let begins' '            let begins'
-mutant element-inside what_is_no_selector_is_refused_with_its_place parse.rt 'if job.role != Role::Whole {' 'if false {'
+            if let Some(argument) = slotted' '            if let Some(argument) = slotted'
+mutant element-inside what_is_no_selector_is_refused_with_its_place parse.rt '        };
+        if job.role != Role::Whole {' '        };
+        if false {'
 mutant type-later what_is_no_selector_is_refused_with_its_place parse.rt 'if begins && (is_name_at(tokens, at) || token.is_delim('"'"'|'"'"')) {' 'if is_name_at(tokens, at) || token.is_delim('"'"'|'"'"') {'
 mutant hash-no-id what_is_no_selector_is_refused_with_its_place parse.rt 'Kind::Hash if token.is_id() =>' 'Kind::Hash =>'
 mutant empty-prefix selectors_are_written_as_cssom_says parse.rt 'Ok(Some((Space::Of(Known::none()), Shown::Empty, one)))' 'Ok(Some((Space::Any, Shown::Any, one)))'
@@ -126,7 +128,7 @@ mutant weight-forgiven selectors_are_weighed parse.rt '                if error.
                 }'
 mutant write-implied selectors_are_written_as_cssom_says write.rt 'if *is_implied && !is_alone {' 'if false {'
 mutant write-alone selectors_are_written_as_cssom_says write.rt 'if *is_implied && !is_alone {' 'if *is_implied {'
-mutant write-relative selectors_are_written_as_cssom_says write.rt '            if !is_first {
+mutant write-relative selectors_are_written_as_cssom_says write.rt '            if !is_first && !is_slotted {
                 out.push('"'"' '"'"');
             }
             // Only' '            out.push('"'"' '"'"');
@@ -199,7 +201,7 @@ mutant empty-space what_is_empty_has_no_text_and_no_elements facts.rt '         
                         return Ok(false);' '                    if unit != 0 {
                         return Ok(false);'
 mutant path-ancestors what_only_the_program_knows_is_in_the_state facts.rt 'Ok(is_on_path(&mut facts.focus, dom, state.focus(), id))' 'Ok(state.focus() == Some(id))'
-mutant focus-shown what_only_the_program_knows_is_in_the_state facts.rt 'state.focus() == Some(id) && state.is_focus_shown()' 'state.focus() == Some(id)'
+mutant focus-shown what_only_the_program_knows_is_in_the_state facts.rt 'state.is_focus_shown() && has_focus(' 'has_focus('
 mutant legend controls_match_as_html_says facts.rt '                    && first_legend(facts, meter, dom, parent)? != Some(element);' ';'
 mutant legend-any controls_match_as_html_says facts.rt '            found = Some(child);
             break;' '            found = Some(child);'
@@ -234,10 +236,10 @@ mutant dir-half half_a_surrogate_pair_is_left_to_right facts.rt '            Som
 mutant offset-reset headings_match_with_their_offsets facts.rt '                offset = 0;' ''
 mutant offset-most headings_match_with_their_offsets facts.rt '.min(9) as i64' '.min(99) as i64'
 mutant offset-minus headings_match_with_their_offsets facts.rt 'if is_minus && value != Some(0) { None } else { value }' 'value'
-mutant child-as-descendant random_selectors_match_what_the_standard_says region.rt 'Combinator::Child => column.has(entry.parent),' 'Combinator::Child => column.has(entry.parent) || out.has(entry.parent),'
+mutant child-as-descendant random_selectors_match_what_the_standard_says region.rt 'Combinator::Child | Combinator::Slotted => column.has(entry.parent),' 'Combinator::Child | Combinator::Slotted => column.has(entry.parent) || out.has(entry.parent),'
 mutant descendant-as-child random_selectors_match_what_the_standard_says region.rt 'Combinator::Descendant => column.has(entry.parent) || out.has(entry.parent),' 'Combinator::Descendant => column.has(entry.parent),'
 mutant subsequent-as-next siblings_far_apart_are_found region.rt 'Combinator::SubsequentSibling => column.has(entry.previous) || out.has(entry.previous),' 'Combinator::SubsequentSibling => column.has(entry.previous),'
-mutant has-child-deep has_looks_down_and_ahead region.rt 'Combinator::Child => (entry.parent, false),' 'Combinator::Child => (entry.parent, true),'
+mutant has-child-deep has_looks_down_and_ahead region.rt 'Combinator::Child | Combinator::Slotted => (entry.parent, false),' 'Combinator::Child | Combinator::Slotted => (entry.parent, true),'
 mutant has-deep-child has_looks_down_and_ahead region.rt 'Combinator::Descendant => (entry.parent, true),' 'Combinator::Descendant => (entry.parent, false),'
 mutant has-next-all has_looks_down_and_ahead region.rt 'Combinator::NextSibling => (entry.previous, false),' 'Combinator::NextSibling => (entry.previous, true),'
 mutant previous-top a_fragment_as_the_scope_is_no_element region.rt '            None => self.last_top = at,' '            None => previous = NONE,'
@@ -278,18 +280,20 @@ mutant scope-document scope_is_what_each_function_says find.rt 'Kind::Document(_
 mutant scope-said scope_is_what_each_function_says find.rt 'Some(node) => self.scope_of(node),' 'Some(_) => Ok(other),'
 mutant scope-virtual a_fragment_as_the_scope_is_no_element find.rt 'Some(root) if scope == Scope::Virtual(root) => region.add_virtual(root),' 'Some(root) if false => region.add_virtual(root),'
 mutant scope-virtual-whole a_fragment_as_the_scope_is_no_element find.rt 'let above = if scope == Scope::Virtual(root) {' 'let above = if false {'
-mutant scope-featureless a_fragment_as_the_scope_is_no_element find.rt '            _ => return false,
+mutant scope-featureless a_fragment_as_the_scope_is_no_element find.rt '            _ => return Ok(false),
         }
     }
-    is_named' '            _ => {}
+    Ok(is_named)' '            _ => {}
         }
     }
-    is_named'
-mutant scope-has-alone a_fragment_as_the_scope_is_no_element find.rt '    }
-    is_named
-' '    }
-    true
-'
+    Ok(is_named)'
+mutant scope-has-alone a_fragment_as_the_scope_is_no_element find.rt '            _ => return Ok(false),
+        }
+    }
+    Ok(is_named)' '            _ => return Ok(false),
+        }
+    }
+    Ok(true)'
 mutant pseudo-element pseudo_elements_match_only_one_by_one find.rt 'if !has_pseudo_element && self.ask(' 'if self.ask('
 mutant one-too-large pseudo_elements_match_only_one_by_one find.rt '            return Ok(false);
         }
@@ -350,10 +354,10 @@ mutant walk-parent-stays combinators_of_all_kinds_match_among_equal_siblings fin
 ' ''
 mutant walk-left-above combinators_of_all_kinds_match_among_equal_siblings find.rt '                left_any = 0;
 ' ''
-mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && !matches' 'if false && !matches'
+mutant walk-never one_question_looks_no_further_than_it_has_to find.rt 'if complex.is_walkable && (!matches' 'if false && (!matches'
 mutant walk-uncounted what_walks_leave_out_is_noted_once_they_are_long find.rt 'if self.long <= nodes {' 'if true {'
-mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt ' && !matches!(scope, Scope::Virtual(_)) {' ' {'
-mutant plain-not combinators_and_logic_match find.rt '!= (*kind == ListKind::Not),' '!= false,'
+mutant walk-fragment a_fragment_as_the_scope_is_no_element find.rt ' && (!matches!(scope, Scope::Virtual(_)) || self.is_slotted(selectors, last)) {' ' {'
+mutant plain-not combinators_and_logic_match find.rt 'self.is_any_of(selectors, *list, element, scope)? != (*kind == ListKind::Not),' 'self.is_any_of(selectors, *list, element, scope)? != false,'
 mutant plain-compounds random_selectors_match_what_the_standard_says parse.rt 'if complex.end.saturating_sub(complex.start) > 1 {' 'if false {'
 mutant plain-lists random_selectors_match_what_the_standard_says parse.rt 'if let Simple::List { .. } | Simple::Nth { list: Some(_), .. } = simple {' 'if let Simple::PseudoElement(_) = simple {'
 mutant neighbour-text places_among_siblings_match facts.rt '        if dom.node(sibling)?.is_element() {
@@ -376,6 +380,32 @@ mutant room-levels a_selector_has_no_room_to_spare parse.rt '    found.shrink_to
 mutant room-units a_selector_has_no_room_to_spare parse.rt '    units.shrink_to_fit();
 ' ''
 mutant room-text a_selector_has_no_room_to_spare parse.rt 'let text = String::from(token.value().as_ref());' 'let text = token.value().into_owned();'
+
+# Shadow trees and custom elements.
+mutant host-features a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt "                // \`:host::before\`
+                Simple::PseudoElement(_) => {}
+                _ => return Ok(false)," "                // \`:host::before\`
+                Simple::PseudoElement(_) => {}
+                _ => {}"
+mutant host-argument a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt '            _ => facts::matches(facts, meter, sight, simple, host)?,' '            _ => true,'
+mutant host-above a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'Ok(if self.dom.host(parent)? == Some(host) { Some(host) } else { None })' 'Ok(None)'
+mutant host-not a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'if !names_host(&mut self.meter, selectors, *list)? || self.has_host(selectors, *list)? {' 'if self.has_host(selectors, *list)? {'
+mutant host-not-virtual a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'if host.is_some() && has_verdict(selectors, *list, verdicts, at) && names_host(meter, selectors, *list)? =>' 'if host.is_some() && has_verdict(selectors, *list, verdicts, at) =>'
+mutant slotted-slot what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt 'if self.dom.is_slot(element)? && self.dom.containing_shadow_root(element)?.is_some() {' 'if false {'
+mutant host-virtual a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'Simple::PseudoClass(PseudoClass::Host) if host.is_some() => is_named = true,' 'Simple::PseudoClass(PseudoClass::Host) if false => is_named = true,'
+mutant slotted-host what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt '                if self.dom.host(root)? == Some(host) {
+                    return Ok(Some(slot));' '                if true {
+                    return Ok(Some(slot));'
+mutant slotted-through what_slots_are_assigned_is_matched_from_the_shadow_tree find.rt '            at = slot;' '            break;'
+mutant host-search a_search_from_a_shadow_root_knows_its_host_if_it_is_told find.rt '        } else if host.is_some() && host == self.host {' '        } else if false {'
+mutant hover-flat the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'dom.flat_parent(element)' 'dom.parent(element)'
+mutant focus-hosts the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'Ok(Some(root)) => dom.host(root).unwrap_or(None),' 'Ok(Some(_)) => None,'
+mutant defined custom_elements_are_defined_once_the_program_says_so facts.rt 'PseudoClass::Defined => Ok(dom.element(id)?.is_defined()),' 'PseudoClass::Defined => Ok(true),'
+mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(states.contains(&name.units))' 'Ok(states.len() > 0)'
+mutant slotted-after selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_slotted && !is_pseudo_element_at(tokens.as_slice(), at) {' 'if false {'
+mutant host-one selectors_of_shadow_trees_are_read_and_written parse.rt '        if !is_one {' '        if false {'
+mutant slotted-tangled selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_within && !self.is_plain(index) {' 'if false {'
+mutant slotted-weight selectors_are_weighed parse.rt 'total = total.plus(Specificity::new(0, 0, 1));' ''
 
 status=0
 (cd "$work" && "$root/tools/bazel.sh" test --keep_going --jobs="${JOBS:-4}" --test_output=errors //...) > "$work/build.log" 2>&1 || status=$?

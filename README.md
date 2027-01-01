@@ -38,6 +38,7 @@ impl<'a> Finder<'a> {
     pub fn new(selectors: &'a Selectors, dom: &'a Dom) -> Finder<'a>;
     pub fn with_state(self, state: &'a State) -> Finder<'a>;
     pub fn with_scope(self, scope: NodeId) -> Finder<'a>;
+    pub fn with_host(self, host: NodeId) -> Finder<'a>;
     pub fn with_max_steps(self, steps: u64) -> Finder<'a>;
     pub fn all(&mut self, root: NodeId) -> Result<Vec<NodeId>, FindError>;
     pub fn first(&mut self, root: NodeId) -> Result<Option<NodeId>, FindError>;
@@ -62,6 +63,8 @@ impl State {
     pub fn with_focus(self, element: NodeId, is_shown: bool) -> State;
     pub fn set_checked(&mut self, element: NodeId, is_checked: bool);
     pub fn set_value_rtl(&mut self, element: NodeId, is_rtl: bool);
+    pub fn set_custom_states(&mut self, element: NodeId, states: Vec<DomString>);
+    pub fn custom_states(&self, element: NodeId) -> &[DomString];
     pub fn hover(&self) -> Option<NodeId>;                                // and active, focus, target
     pub fn is_focus_shown(&self) -> bool;
     pub fn checked(&self, element: NodeId) -> Option<bool>;               // and value_rtl
@@ -71,7 +74,7 @@ impl State {
 pub struct Selector<'s>;                     // Copy. specificity(), pseudo_element(), compounds()
 pub struct Compound<'s>;                     // Copy. combinator(), parts()
 pub struct Part<'s>;                         // Copy. kind()
-pub enum PartKind<'s> { Type(&'s str), Universal, Id(&'s str), Class(&'s str), Attribute { .. }, PseudoClass(..), Dir(..), Heading(..), Nth { .. }, Selectors { .. }, PseudoElement(..) }
+pub enum PartKind<'s> { Type(&'s str), Universal, Id(&'s str), Class(&'s str), Attribute { .. }, PseudoClass(..), Dir(..), Heading(..), State(&'s str), Nth { .. }, Selectors { .. }, PseudoElement(..) }
 pub struct List<'s>;                         // Copy. selectors(): those in an argument
 pub struct Specificity;                      // Copy, Ord. ids(), classes(), types()
 
@@ -85,6 +88,9 @@ pub const MAX_NESTING: usize = 32;
 pub const MAX_STEPS: u64 = 268_435_456;
 ```
 
+`:host()` is a `Selectors` of the kind `ListKind::Host`, whose list is its one compound. `::slotted()` is no part: its argument is the last compound of the selector, whose `combinator()` is
+`Combinator::Slotted`, and the compound before it is the slot's.
+
 ## Selectors
 
 | Kind | Which |
@@ -96,12 +102,16 @@ pub const MAX_STEPS: u64 = 268_435_456;
 | Place | `:root`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:nth-child()` and `:nth-last-child()` with `of`, and the five for types |
 | HTML | `:link`, `:any-link`, `:visited`, `:enabled`, `:disabled`, `:checked`, `:dir()`, `:heading`, `:heading()` |
 | What you say | `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:target`, `:scope` |
+| Custom elements | `:defined`, `:state()` |
+| Shadow trees | `:host`, `:host()`, `::slotted()` |
 | Pseudo-elements | `::before`, `::after`, `::file-selector-button`, `:before`, `:after` |
 
-**Everything else is an error,** `:lang()`, `&`, `||`, `:required` and `:host()` among them.
+**Everything else is an error,** `:lang()`, `&`, `||`, `:required`, `:host-context()` and `::part()` among them.
 
 - **Mistakes.** One in a list refuses it all, but `:is()` and `:where()` leave the bad selector out and go on with the rest. It keeps its text for writing, and `has_forgiven` tells that there is one, or an `:is()` with nothing in it. CSS's
   `@supports selector()` holds if `len() == 1 && !has_forgiven()`.
+- **`:host()` and `::slotted()`** take one compound. Within it, and in all of a selector with `::slotted()`, a list is of compounds alone that have no such list themselves: `:not(.a, .b)` may be
+  there, and `:has()` may not. A selector with `::slotted()` has at most 64 compounds. Else the error is `TooComplex`. Only a pseudo-element may follow `::slotted()`.
 - **Case.** In an HTML document the names of HTML elements and of their attributes have none, nor have the values of 46 attributes that HTML lists, such as `type`. In a document in quirks mode ids and classes have none. All else has.
 - **Namespaces.** `Namespaces` says what prefixes stand for, as `@namespace` does. A default one holds for names without a prefix, and for compounds without a name: `.a` is then `*.a`. The standard leaves out the last compound within
   `:is()`, `:where()` and `:not()`, unless that has a name or a `*`.
@@ -117,6 +127,18 @@ pub const MAX_STEPS: u64 = 268_435_456;
 
 **`with_state`** says what the tree does not: which element has the pointer, is pressed, has the focus or is the document's target, which controls were checked or not by a user, and whether the value that a control has now reads from right to left. Without it no
 element has the pointer or the focus, and attributes tell the rest.
+
+**`with_host`** makes the selectors those of a shadow tree: of a style sheet in the shadow root of that element. A search stays in the tree that it is given, so it needs no host to find
+something below a shadow root. With the host:
+
+- `:host` is the host, and `:host(.a)` is it if it has the class. In its own shadow tree it has no other features: `div` and `.a` do not match it there, nor does `:not(.b)`. A
+  `:not()` with a `:host` in it says what it says: `:not(:host(.a))`. It is above the topmost elements,
+  so `:host > p` finds those.
+- `::slotted(.a)` is asked of the elements that the tree's slots are assigned, directly or through the slots of other trees: what stands before it speaks of the slot. So `matches_one` on a child of the host tells
+  whether a rule of its shadow tree is for it.
+
+Without it no element is a `:host` or `::slotted()`. The pointer and the focus go along the flat tree, as the standard says: `:hover` holds for the slot around an element too, and `:focus` for a host that has the focus
+within. `:defined` is what nest says of the element, and `:state()` what you said by `set_custom_states`.
 
 What `:scope` is, unless `with_scope` says it for all calls:
 
@@ -137,7 +159,7 @@ What `:scope` is, unless `with_scope` says it for all calls:
 | `Tree(InvalidState)` | The node is no element. `all` and `first` take any node; below a text there is nothing |
 | `TooMuchWork` | The calls of this `Finder` took more steps than it may, all together. Every later call says so too, and `all` gives no part of an answer |
 
-**`SelectorErrorKind`** tells what is wrong with a selector: `Empty`, `Unexpected`, `UnknownPseudoClass`, `UnknownPseudoElement`, `MisplacedPseudoElement`, `UndeclaredPrefix`, `BadAttribute`, `BadArgument`, `NestedHas`, `TooDeep`, `BadRange`, `TooLong`. It is the first in the text.
+**`SelectorErrorKind`** tells what is wrong with a selector: `Empty`, `Unexpected`, `UnknownPseudoClass`, `UnknownPseudoElement`, `MisplacedPseudoElement`, `UndeclaredPrefix`, `BadAttribute`, `BadArgument`, `NestedHas`, `TooComplex`, `TooDeep`, `BadRange`, `TooLong`. It is the first in the text.
 
 **`is_disabled` and `is_rtl`** are `:disabled` and `:dir(rtl)` without a selector.
 
@@ -186,14 +208,14 @@ A step is about one look at one element, by one simple selector or one combinato
 
   | Files | Run | Left out or changed |
   |---|---|---|
-  | `dom/nodes/selectors.js` with its page: 34 bad selectors, and 196 of 207 good ones, below a document, an element in it, one alone and a fragment, as HTML and as XHTML | 1,540 cases | 11 with names that forage refuses: `:lang`, `::first-line`, `::first-letter`, `::slotted`. For 2 the standard has moved: `:empty` allows white space. The page's tree is made of its XHTML twin |
-  | 18 of `css/selectors/parsing` | 286 | 19 with `:host` or `::part`. The files on `::part()`, `::slotted()` and `:state()` are not here |
+  | `dom/nodes/selectors.js` with its page: 34 bad selectors, and 198 of 207 good ones, below a document, an element in it, one alone and a fragment, as HTML and as XHTML | 1,556 cases | 9 rows with names that forage refuses: `:lang`, `::first-line`, `::first-letter`. For 2 the standard has moved: `:empty` allows white space. The page's tree is made of its XHTML twin |
+  | 20 of `css/selectors/parsing` | 331 | 17 lines with `::part()` or `:lang()`, with `:has()` and `::slotted()` together, or with a combinator in a list within `:host()`. The file on `::part()` is not here |
   | 4 of `css/selectors` that list what is found: `has-basic`, `has-relative-argument`, `has-argument-with-explicit-scope`, `is-where-basic` | 81 | The other pages need styles or a script |
 
 - The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees, and 4,000 with all four combinators on 500 trees of equal siblings.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 178 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 199 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
@@ -203,7 +225,7 @@ states. A program built with proofs off has only the tests.
 [Selectors Level 4](https://drafts.csswg.org/selectors-4/), the editor's draft in [csswg-drafts](https://github.com/w3c/csswg-drafts) at `fbcb8f4a4c3f7dbd37fece6253854d61ec59d34a`; for what HTML says of its elements the HTML Standard, and for writing CSSOM. Where it differs:
 
 - The limits, and the names that it refuses.
-- Shadow trees are not known: nest has none.
+- `:host()` and `::slotted()` take no `:has()` and no selectors with combinators in their lists, as said above.
 - An item that `:is()` forgave is written as it was, as browsers do; the standard drops it.
 
 ## What it does not do

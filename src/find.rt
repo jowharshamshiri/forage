@@ -398,7 +398,7 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Whether the host matches a compound of its shadow tree's selectors: it has no features there but `:host`, `:host()`, and `:is()` and `:where()` of them.
+    /// Whether the host matches a compound of its shadow tree's selectors: it has no features there but `:host`, `:host()`, and the lists of them.
     fn is_host(&mut self, selectors: &Selectors, simples: &[Simple], host: NodeId, scope: Scope) -> Result<bool, FindError> {
         let mut is_named = false;
         for simple in simples {
@@ -414,6 +414,12 @@ impl<'a> Finder<'a> {
                 }
                 Simple::List { kind: ListKind::Is | ListKind::Where, list } => {
                     if !self.has_host(selectors, *list)? {
+                        return Ok(false);
+                    }
+                    is_named = true;
+                }
+                Simple::List { kind: ListKind::Not, list } => {
+                    if !names_host(&mut self.meter, selectors, *list)? || self.has_host(selectors, *list)? {
                         return Ok(false);
                     }
                     is_named = true;
@@ -446,6 +452,10 @@ impl<'a> Finder<'a> {
     /// The slot of the shadow tree of the selectors that an element is assigned to, itself or through the slots of other trees in between.
     fn slot_of(&mut self, element: NodeId) -> Result<Option<NodeId>, FindError> {
         let Some(host) = self.host else { return Ok(None) };
+        // A slot of a shadow tree is not assigned itself, but what it has.
+        if self.dom.is_slot(element)? && self.dom.containing_shadow_root(element)?.is_some() {
+            return Ok(None);
+        }
         let mut at = element;
         // Each slot is further from the element in the flat tree than the one before.
         for _ in 0..self.dom.live().saturating_add(1) {
@@ -892,8 +902,33 @@ fn has_verdict(selectors: &Selectors, list: usize, verdicts: &[Column], at: usiz
     }
 }
 
+/// Whether `:host` or `:host()` stands in a list, or in a list within it. Such a `:not()` says something of the host, and any other does not.
+fn names_host(meter: &mut Meter, selectors: &Selectors, list: usize) -> Result<bool, FindError> {
+    let mut open: Vec<usize> = Vec::new();
+    open.push(list);
+    for _ in 0..selectors.lists.len() {
+        let Some(index) = open.pop() else { break };
+        let Some(&list) = selectors.lists.get(index) else { break };
+        for place in list.start..list.end {
+            let Some(complex) = selectors.complexes.get(place) else { break };
+            for compound in complex.start..complex.end {
+                for simple in selectors.compound_simples(compound) {
+                    meter.spend(1)?;
+                    match simple {
+                        Simple::PseudoClass(PseudoClass::Host) | Simple::List { kind: ListKind::Host, .. } => return Ok(true),
+                        Simple::List { list, .. } => open.push(*list),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a compound matches the fragment that is the `:scope`, or the host in its shadow tree, at this entry. They have no features (Selectors Level 4,
-/// "Featureless Elements"): only `:scope` matches the one and `:host` and `:host()` the other, an `:is()` or `:where()` with that, and `:has()` beside one of these.
+/// "Featureless Elements"): only `:scope` matches the one and `:host` and `:host()` the other, an `:is()` or `:where()` with that, a `:not()` that
+/// speaks of `:host`, and `:has()` beside one of these.
 fn is_virtual_match(
     facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, selectors: &Selectors, simples: &[Simple], verdicts: &[Column], (at, id): (usize, NodeId),
 ) -> Result<bool, FindError> {
@@ -917,6 +952,7 @@ fn is_virtual_match(
                 is_named = true;
             }
             Simple::List { kind: ListKind::Is | ListKind::Where, list } if has_verdict(selectors, *list, verdicts, at) => is_named = true,
+            Simple::List { kind: ListKind::Not, list } if host.is_some() && has_verdict(selectors, *list, verdicts, at) && names_host(meter, selectors, *list)? => is_named = true,
             Simple::List { kind: ListKind::Has, list } if has_verdict(selectors, *list, verdicts, at) => {}
             Simple::PseudoElement(_) => {}
             _ => return Ok(false),

@@ -15,6 +15,6 @@ local_path_override(
 )
 
 # The can's own needs, whose types it takes and gives.
-bazel_dep(name = "can.nest", version = "0.4.104", repo_name = "nest")
+bazel_dep(name = "can.nest", version = "0.10.167", repo_name = "nest")
 
 bazel_dep(name = "can.snip", version = "0.8.131", repo_name = "snip")
