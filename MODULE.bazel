@@ -9,7 +9,7 @@ local_path_override(
     path = ".rack/toolchain/rattle",
 )
 
-bazel_dep(name = "can.nest", version = "0.11.171", repo_name = "nest")
+bazel_dep(name = "can.nest", version = "0.12.182", repo_name = "nest")
 bazel_dep(name = "can.snip", version = "0.8.131", repo_name = "snip")
 bazel_dep(name = "can.unicoil", version = "0.4.69", repo_name = "unicoil")
-# rack-generated sha256:8e8520d20c29405f0e44c1204f4980bd884176f62ce291d834884f44f24ef5e2
+# rack-generated sha256:3fcdaab2c9948ab8800376238cab355bb7b11fbe781f27029852ee78ca976198
