@@ -2,12 +2,13 @@ schema = 1
 name = "forage"
 kind = "lib"
 version = "{{ project.version }}"
-toolchain = "0.27.376"
+toolchain = "0.33.440"
+const-eval = true
 description = "CSS selectors: reads, writes and weighs them by Selectors Level 4, and finds the elements of a nest tree that they match"
 homepage = "https://github.com/jowharshamshiri/forage"
 license = "Apache-2.0"
 
 [dependencies]
-nest = "0.10.167"
+nest = "0.11.171"
 snip = "0.8.131"
 unicoil = "0.4.69"

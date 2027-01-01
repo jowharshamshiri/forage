@@ -11,7 +11,7 @@
 
 `rack lock` also fetches the cans that forage needs, which `tools/bazel.sh` takes from `rack.lock`: run it first.
 
-You need rack, the project tool of RattleRack, and its toolchain 0.27.376. Before a change is done:
+You need rack, the project tool of RattleRack, and its toolchain 0.33.440. Before a change is done:
 
 ```sh
 rack lock && rack test        # every proof, and the tests

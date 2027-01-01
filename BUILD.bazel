@@ -11,10 +11,11 @@ rattle_library(
         "@snip//:snip",
         "@unicoil//:unicoil",
     ],
+    const_eval = True,
 )
 
 rattle_test(
     name = "forage_test",
     crate = ":forage",
 )
-# rack-generated sha256:b96d01cf5ad22936977fb4679b1ab797d86bb606c309c5aa5ff957d0cc427c6c
+# rack-generated sha256:ed76c7a73a0e50824c8981ffbf6180ff54e483f3a06bb71aa575b11236e69b45

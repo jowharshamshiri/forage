@@ -198,7 +198,7 @@ A step is about one look at one element, by one simple selector or one combinato
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.27.376.
+`rack build` checks these claims, with Rattle toolchain 0.33.440.
 
 - **Total:** every function, the `Display` of errors and of selectors among them, ends, does not panic and stays in bounds, whatever it is given, and does nothing beside its result but allocate. Allocation can still fail when memory runs out. Nothing in forage calls itself.
 

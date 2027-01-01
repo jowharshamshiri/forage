@@ -2,7 +2,7 @@
 
 `run.sh` runs forage on the cases of these files and fails if one gives another result, or if there are not as many as there should be. Then it times forage on three shapes of tree
 and 42 selectors that make work grow, at 10,000 and 100,000 elements, and on long selectors, and fails if ten times as much takes much more than ten times the steps or the time. It needs an installed Rattle
-toolchain 0.27.376.
+toolchain 0.33.440.
 
 | Files | Cases | From |
 |---|---|---|
