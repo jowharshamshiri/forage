@@ -10,7 +10,7 @@ toolchain 0.27.376.
 | `wpt/parsing/` | 331 | The same, `css/selectors/parsing/` |
 | `wpt/matching/` | 81 | The same, `css/selectors/` |
 
-- **Left out:** 11 rows and 19 lines with names that forage does not know. It is checked that forage refuses the rows. The third table of `selectors.js` is for `find()`, which no page runs.
+- **Left out:** 9 rows with names that forage does not know, which it is checked to refuse, and 17 lines with such names or with what `:host()` and `::slotted()` do not take. The third table of `selectors.js` is for `find()`, which no page runs.
 - **Changed:** for two rows with `:empty` a paragraph with white space is expected too, as Selectors Level 4 has it.
 - **The trees** are read by a small reader of markup in `src/tree.rt`. The page is read twice, with the names of HTML and with those of XHTML.
 
