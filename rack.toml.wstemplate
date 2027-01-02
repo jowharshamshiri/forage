@@ -9,6 +9,6 @@ homepage = "https://github.com/jowharshamshiri/forage"
 license = "Apache-2.0"
 
 [dependencies]
-nest = "0.12.182"
+nest = "0.13.196"
 snip = "0.8.131"
 unicoil = "0.4.69"
