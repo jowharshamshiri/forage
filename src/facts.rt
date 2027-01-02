@@ -4,9 +4,9 @@
 //! What simple selectors ask of an element and its tree. What takes a walk up the tree or over siblings is kept, so it is found once.
 
 use crate::namespaces::Known;
-use crate::selector::{AttributeTest, NthKind, PseudoClass, Simple, Space, Word};
+use crate::selector::{AttributePart, AttributeTest, NthKind, PseudoClass, Simple, Space, Word};
 use crate::state::State;
-use crate::text::{contains, has_space, has_word, is_lower_of, is_part, is_same};
+use crate::text::{beginning, contains, has_space, has_word, is_end, is_lower_of, is_no_longer, is_same, units};
 use crate::FindError;
 use nest::name::{self, Namespace};
 use nest::node::{Dom, Element, Exception, Kind, MAX_DEPTH, Mode, NodeId};
@@ -110,37 +110,39 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
     let element = dom.element(id)?;
     meter.spend(1)?;
     match simple {
-        Simple::Type { space, name, .. } => {
-            if !is_in(meter, space, &element.namespace)? {
+        Simple::Type(part) => {
+            if !is_in(meter, &part.space, &element.namespace)? {
                 return Ok(false);
             }
-            let Some(name) = name else { return Ok(true) };
-            meter.spend(units_steps(name.units.len()))?;
+            let Some(name) = &part.name else { return Ok(true) };
+            meter.spend(units_steps(name.text.len()))?;
             if element.namespace.is_html() && is_html_document(dom, id)? {
-                Ok(is_lower_of(element.local.as_slice(), name.units.as_slice()))
+                Ok(is_lower_of(element.local.as_slice(), name.text.as_str()))
             } else {
-                Ok(element.local == name.units)
+                Ok(is_same(element.local.as_slice(), name.text.as_str(), false))
             }
         }
         Simple::Id(name) => {
             let Some(value) = attribute(element, meter, b"id")? else { return Ok(false) };
-            meter.spend(units_steps(name.units.len()))?;
-            Ok(is_same(value, name.units.as_slice(), is_quirky(dom, id)?))
+            meter.spend(units_steps(name.text.len()))?;
+            Ok(is_same(value, name.text.as_str(), is_quirky(dom, id)?))
         }
         Simple::Class(name) => {
             let Some(value) = attribute(element, meter, b"class")? else { return Ok(false) };
             meter.spend(units_steps(value.len()))?;
-            Ok(has_word(value, name.units.as_slice(), is_quirky(dom, id)?))
+            Ok(has_word(value, name.text.as_str(), is_quirky(dom, id)?))
         }
-        Simple::Attribute { space, name, test, value, any_case, .. } => {
+        Simple::Attribute(part) => {
+            let AttributePart { space, name, test, value, any_case, .. } = &**part;
             let is_html = element.namespace.is_html() && is_html_document(dom, id)?;
             for found in element.attributes.iter() {
                 meter.spend(1)?;
-                if found.local.len() != name.units.len() {
+                // A character has as many bytes as units at least.
+                if found.local.len() > name.text.len() {
                     continue;
                 }
-                meter.spend(units_steps(name.units.len()))?;
-                let has_name = if is_html { is_lower_of(found.local.as_slice(), name.units.as_slice()) } else { found.local == name.units };
+                meter.spend(units_steps(found.local.len()))?;
+                let has_name = if is_html { is_lower_of(found.local.as_slice(), name.text.as_str()) } else { is_same(found.local.as_slice(), name.text.as_str(), false) };
                 if !has_name || !is_in(meter, space, &found.namespace)? {
                     continue;
                 }
@@ -148,7 +150,7 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
                     Some(said) => *said,
                     None => is_html && found.namespace.is_none() && has_any_case(found.local.as_slice()),
                 };
-                let is_search = *test == AttributeTest::Substring && value.units.len() <= found.value.len();
+                let is_search = *test == AttributeTest::Substring && is_no_longer(value.text.as_str(), found.value.len());
                 meter.spend(if is_search { found.value.len() / 4 } else { units_steps(found.value.len()) })?;
                 if has_value(*test, found.value.as_slice(), value, any_case) {
                     return Ok(true);
@@ -184,7 +186,7 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
                 None => &[],
             };
             meter.spend(states.len())?;
-            Ok(states.contains(&name.units))
+            Ok(states.iter().any(|state| is_same(state.as_slice(), name.text.as_str(), false)))
         }
         Simple::Nth { kind, a, b, list: None } => {
             let spot = spot(facts, meter, dom, id)?;
@@ -248,18 +250,18 @@ fn is_quirky(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
 }
 
 fn has_value(test: AttributeTest, value: &[u16], wanted: &Word, any_case: bool) -> bool {
-    let part = wanted.units.as_slice();
+    let part = wanted.text.as_str();
     match test {
         AttributeTest::Exists => true,
         AttributeTest::Equals => is_same(value, part, any_case),
         AttributeTest::Includes => !has_space(part) && has_word(value, part, any_case),
-        AttributeTest::DashMatch => is_same(value, part, any_case) || (value.get(part.len()) == Some(&0x2D) && is_part(value, 0, part.len(), part, any_case)),
-        AttributeTest::Prefix => !part.is_empty() && is_part(value, 0, part.len(), part, any_case),
-        AttributeTest::Suffix => match value.len().checked_sub(part.len()) {
-            Some(start) => !part.is_empty() && is_part(value, start, value.len(), part, any_case),
+        AttributeTest::DashMatch => match beginning(value, part, any_case) {
+            Some(end) => end == value.len() || value.get(end) == Some(&0x2D),
             None => false,
         },
-        AttributeTest::Substring => !part.is_empty() && contains(value, part, any_case),
+        AttributeTest::Prefix => !part.is_empty() && beginning(value, part, any_case).is_some(),
+        AttributeTest::Suffix => !part.is_empty() && is_no_longer(part, value.len()) && is_end(value, part, any_case),
+        AttributeTest::Substring => !part.is_empty() && is_no_longer(part, value.len()) && contains(value, units(part).as_slice(), any_case),
     }
 }
 

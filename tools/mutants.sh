@@ -49,9 +49,7 @@ mutant() {
 cp "$root/MODULE.bazel" "$work/"
 copy unbroken
 
-mutant word-escapes selectors_are_written_as_cssom_says parse.rt 'let text = String::from(token.value().as_ref());
-    let mut units' 'let text = token.text().to_string();
-    let mut units'
+mutant word-escapes selectors_are_written_as_cssom_says parse.rt 'Word { text: String::from(token.value().as_ref()) }' 'Word { text: token.text().to_string() }'
 mutant two-combinators what_is_no_selector_is_refused_with_its_place parse.rt 'if is_waiting || (self.out.compounds.len() == first && !is_relative) {' 'if self.out.compounds.len() == first && !is_relative {'
 mutant first-combinator what_is_no_selector_is_refused_with_its_place parse.rt 'if is_waiting || (self.out.compounds.len() == first && !is_relative) {' 'if is_waiting {'
 mutant relative-combinator has_looks_down_and_ahead parse.rt '(self.out.compounds.len() == first && !is_relative)' '(self.out.compounds.len() == first)'
@@ -84,7 +82,7 @@ mutant default-in-not names_are_of_their_namespaces parse.rt 'matches!(role, Rol
 mutant default-in-has names_are_of_their_namespaces parse.rt 'matches!(role, Role::Of(ListKind::Is | ListKind::Where | ListKind::Not))' 'matches!(role, Role::Of(_))'
 mutant default-in-of names_are_of_their_namespaces parse.rt 'matches!(role, Role::Of(ListKind::Is | ListKind::Where | ListKind::Not))' '!matches!(role, Role::Whole | Role::Of(ListKind::Has))'
 mutant default-any-compound names_are_of_their_namespaces parse.rt 'is_of_any_namespace(role) && index == end - 1' 'is_of_any_namespace(role)'
-mutant default-star names_are_of_their_namespaces parse.rt '                        *is_implied = false;' '                        *is_implied = true;'
+mutant default-star names_are_of_their_namespaces parse.rt '                        part.is_implied = false;' '                        part.is_implied = true;'
 mutant attribute-joined what_is_no_selector_is_refused_with_its_place parse.rt 'if !is_delim_at(tokens, equals, '"'"'='"'"') || !is_joined(equals) {' 'if !is_delim_at(tokens, equals, '"'"'='"'"') {'
 mutant attribute-prefix-joined what_is_no_selector_is_refused_with_its_place parse.rt '{ is_joined(1) } else { is_joined(1) && is_joined(2) }' '{ true } else { true }'
 mutant attribute-more what_is_no_selector_is_refused_with_its_place parse.rt 'if tokens.len() > place.saturating_add(2) {' 'if false {'
@@ -117,7 +115,7 @@ mutant reach-siblings random_selectors_match_what_the_standard_says parse.rt 'co
 mutant reach-nth places_among_siblings_match parse.rt ' || matches!(list.role, Role::Nth { .. });' ';'
 mutant lists-order random_selectors_match_what_the_standard_says parse.rt 'for &list in complex.lists.iter().rev() {' 'for &list in complex.lists.iter() {'
 mutant weight-where selectors_are_weighed parse.rt 'Simple::List { kind: ListKind::Where, .. } => Specificity::ZERO,' 'Simple::List { kind: ListKind::Where, list } => of_list(*list),'
-mutant weight-star selectors_are_weighed parse.rt 'Simple::Type { name: None, .. } => Specificity::ZERO,' 'Simple::Type { name: None, .. } => Specificity::new(0, 0, 1),'
+mutant weight-star selectors_are_weighed parse.rt 'if part.name.is_some() { 1 } else { 0 }' '1'
 mutant weight-nth selectors_are_weighed parse.rt 'Some(list) => Specificity::new(0, 1, 0).plus(of_list(*list)),' 'Some(list) => of_list(*list),'
 mutant weight-heaviest selectors_are_weighed selector.rt 'if self.is_less(other) { other } else { self }' 'if other.ids > 0 { other } else { self }'
 mutant weight-forgiven selectors_are_weighed parse.rt '                if error.is_some() {
@@ -126,8 +124,8 @@ mutant weight-forgiven selectors_are_weighed parse.rt '                if error.
                 }' '                if error.is_some() {
                     wrong = first_of(wrong, error);
                 }'
-mutant write-implied selectors_are_written_as_cssom_says write.rt 'if *is_implied && !is_alone {' 'if false {'
-mutant write-alone selectors_are_written_as_cssom_says write.rt 'if *is_implied && !is_alone {' 'if *is_implied {'
+mutant write-implied selectors_are_written_as_cssom_says write.rt 'if part.is_implied && !is_alone {' 'if false {'
+mutant write-alone selectors_are_written_as_cssom_says write.rt 'if part.is_implied && !is_alone {' 'if part.is_implied {'
 mutant write-relative selectors_are_written_as_cssom_says write.rt '            if !is_first && !is_slotted {
                 out.push('"'"' '"'"');
             }
@@ -146,9 +144,9 @@ mutant lower-name-xml case_counts_as_the_document_says facts.rt 'if element.name
 mutant lower-attribute case_counts_as_the_document_says facts.rt 'let has_name = if is_html { is_lower_of(' 'let has_name = if false { is_lower_of('
 mutant quirks case_counts_as_the_document_says facts.rt 'Kind::Document(document) => Ok(document.mode == Mode::Quirks),' 'Kind::Document(_) => Ok(false),'
 mutant value-case case_counts_as_the_document_says facts.rt 'None => is_html && found.namespace.is_none() && has_any_case(found.local.as_slice()),' 'None => false,'
-mutant dash-only names_ids_classes_and_attributes_match facts.rt '(value.get(part.len()) == Some(&0x2D) && is_part(value, 0, part.len(), part, any_case))' 'is_part(value, 0, part.len(), part, any_case)'
+mutant dash-only names_ids_classes_and_attributes_match facts.rt 'Some(end) => end == value.len() || value.get(end) == Some(&0x2D),' 'Some(_) => true,'
 mutant prefix-empty names_ids_classes_and_attributes_match facts.rt 'AttributeTest::Prefix => !part.is_empty() &&' 'AttributeTest::Prefix =>'
-mutant suffix-empty names_ids_classes_and_attributes_match facts.rt 'Some(start) => !part.is_empty() &&' 'Some(start) =>'
+mutant suffix-empty names_ids_classes_and_attributes_match facts.rt 'AttributeTest::Suffix => !part.is_empty() &&' 'AttributeTest::Suffix =>'
 mutant substring-empty names_ids_classes_and_attributes_match facts.rt 'AttributeTest::Substring => !part.is_empty() &&' 'AttributeTest::Substring =>'
 mutant substring-end names_ids_classes_and_attributes_match text.rt '        if length == part.len() {
             return true;
@@ -327,9 +325,9 @@ mutant count-lists all_work_is_counted_and_no_more find.rt '        meter.spend(
 mutant count-address all_work_is_counted_and_no_more facts.rt '        if one.len() == other.len() {
             meter.spend(units_steps(one.len()))?;
         }' '        let _ = (one, other);'
-mutant count-attribute all_work_is_counted_and_no_more facts.rt '                meter.spend(units_steps(name.units.len()))?;
+mutant count-attribute all_work_is_counted_and_no_more facts.rt '                meter.spend(units_steps(found.local.len()))?;
                 let has_name' '                let has_name'
-mutant count-search all_work_is_counted_and_no_more facts.rt 'let is_search = *test == AttributeTest::Substring && value.units.len() <= found.value.len();' 'let is_search = *test == AttributeTest::Substring;'
+mutant count-search all_work_is_counted_and_no_more facts.rt 'let is_search = *test == AttributeTest::Substring && is_no_longer(value.text.as_str(), found.value.len());' 'let is_search = *test == AttributeTest::Substring;'
 mutant count-before all_work_is_counted_and_no_more facts.rt '    for &sibling in before.iter().rev() {
         meter.spend(1)?;' '    for &sibling in before.iter().rev() {'
 mutant count-behind all_work_is_counted_and_no_more facts.rt '    for &sibling in behind.iter() {
@@ -377,9 +375,11 @@ mutant room-within a_selector_has_no_room_to_spare parse.rt '        lists.shrin
 ' ''
 mutant room-levels a_selector_has_no_room_to_spare parse.rt '    found.shrink_to_fit();
 ' ''
-mutant room-units a_selector_has_no_room_to_spare parse.rt '    units.shrink_to_fit();
-' ''
-mutant room-text a_selector_has_no_room_to_spare parse.rt 'let text = String::from(token.value().as_ref());' 'let text = token.value().into_owned();'
+mutant room-text a_selector_has_no_room_to_spare parse.rt 'Word { text: String::from(token.value().as_ref()) }' 'Word { text: token.value().into_owned() }'
+mutant name-wide names_are_compared_with_texts_as_their_units_are text.rt '            at = at.saturating_add(2);' '            at = at.saturating_add(1);'
+mutant name-end names_are_compared_with_texts_as_their_units_are text.rt 'beginning(a, b, any_case) == Some(a.len())' 'beginning(a, b, any_case).is_some()'
+mutant name-capital names_are_compared_with_texts_as_their_units_are text.rt 'is_same(actual, written, true) && !actual.iter().any(|&unit| lower_unit(unit) != unit)' 'is_same(actual, written, true)'
+mutant name-long names_are_compared_with_texts_as_their_units_are text.rt 'if (c as u32) < 0x1_0000 { 1 } else { 2 }' '1'
 
 # Shadow trees and custom elements.
 mutant host-features a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt "                // \`:host::before\`
@@ -398,7 +398,7 @@ mutant host-search a_search_from_a_shadow_root_knows_its_host_if_it_is_told find
 mutant hover-flat the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'dom.flat_parent(element)' 'dom.parent(element)'
 mutant focus-hosts the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'Ok(Some(root)) => dom.host(root).unwrap_or(None),' 'Ok(Some(_)) => None,'
 mutant defined custom_elements_are_defined_once_the_program_says_so facts.rt 'PseudoClass::Defined => Ok(dom.element(id)?.is_defined()),' 'PseudoClass::Defined => Ok(true),'
-mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(states.contains(&name.units))' 'Ok(states.len() > 0)'
+mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(states.iter().any(|state| is_same(state.as_slice(), name.text.as_str(), false)))' 'Ok(states.len() > 0)'
 mutant slotted-after selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_slotted && !is_pseudo_element_at(tokens.as_slice(), at) {' 'if false {'
 mutant host-one selectors_of_shadow_trees_are_read_and_written parse.rt '        if !is_one {' '        if false {'
 mutant host-argument a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'facts.hosts.get(&list).copied().unwrap_or(false)' 'facts.hosts.contains_key(&list)'

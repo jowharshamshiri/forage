@@ -480,8 +480,8 @@ fn what_only_the_program_knows_is_in_the_state() {
 /// Whether a name has no room to spare, as text and as units.
 #[partial]
 fn is_fit(word: crate::selector::Word) -> bool {
-    let (letters, units) = (word.text.into_bytes(), word.units);
-    letters.capacity() == letters.len() && units.capacity() == units.len()
+    let letters = word.text.into_bytes();
+    letters.capacity() == letters.len()
 }
 
 #[partial]
@@ -513,14 +513,20 @@ fn a_selector_has_no_room_to_spare() {
         assert!(compounds.capacity() == compounds.len() && simples.capacity() == simples.len(), "{text}");
         for complex in complexes {
             assert!(complex.lists.capacity() == complex.lists.len(), "{text}: the lists within");
-            let forgiven = complex.forgiven.unwrap_or(String::new()).into_bytes();
+            let forgiven = complex.forgiven.map_or(String::new(), |text| *text).into_bytes();
             assert!(forgiven.capacity() == forgiven.len(), "{text}: what is forgiven");
         }
         for simple in simples {
             let is_right = match simple {
-                Simple::Type { shown, name, .. } => is_shown_fit(shown) && name.map_or(true, |name| is_fit(name)),
+                Simple::Type(part) => {
+                    let crate::selector::TypePart { shown, name, .. } = *part;
+                    is_shown_fit(shown) && name.map_or(true, |name| is_fit(name))
+                }
                 Simple::Id(word) | Simple::Class(word) | Simple::Dir(word) => is_fit(word),
-                Simple::Attribute { shown, name, value, .. } => is_shown_fit(shown) && is_fit(name) && is_fit(value),
+                Simple::Attribute(part) => {
+                    let crate::selector::AttributePart { shown, name, value, .. } = *part;
+                    is_shown_fit(shown) && is_fit(name) && is_fit(value)
+                }
                 Simple::Heading(levels) => levels.capacity() == levels.len(),
                 _ => true,
             };
@@ -1748,6 +1754,57 @@ fn repeated_units(count: usize) -> DomString {
     out
 }
 
+/// Whether `part` is at `start` of `text`, unit by unit.
+fn is_at(text: &[u16], start: usize, part: &[u16], any_case: bool) -> bool {
+    let low = |unit: u16| -> u16 { if any_case { nest::name::lower_unit(unit) } else { unit } };
+    match text.get(start..start.saturating_add(part.len())) {
+        Some(found) => found.iter().zip(part.iter()).all(|(&x, &y)| low(x) == low(y)),
+        None => false,
+    }
+}
+
+/// A name of a selector is compared with the tree's text a character at a time: that says what comparing their units does, for characters of one unit
+/// and of two.
+#[test]
+#[partial]
+#[unconfined]
+fn names_are_compared_with_texts_as_their_units_are() {
+    let mut dice = Dice { state: 11 };
+    let letters = ["a", "A", "b", "\u{e9}", "\u{c9}", "\u{1d4b3}", "\u{1d4b4}", "\u{ffff}", " ", "-"];
+    let (mut same, mut begun, mut ended, mut lower, mut words): (usize, usize, usize, usize, usize) = (0, 0, 0, 0, 0);
+    for _ in 0..40_000 {
+        let few = dice.roll(3) == 0;
+        let mut word = |dice: &mut Dice, length: usize| -> String {
+            let mut out = String::new();
+            for _ in 0..length {
+                out.push_str(letters[dice.roll(if few { 3 } else { 10 }) as usize]);
+            }
+            out
+        };
+        let lengths = (dice.roll(6) as usize, dice.roll(4) as usize);
+        let (text, part) = (crate::text::units(word(&mut dice, lengths.0).as_str()), word(&mut dice, lengths.1));
+        let (text, units, part) = (text.as_slice(), crate::text::units(part.as_str()), part.as_str());
+        let any_case = dice.roll(2) == 0;
+        let begins = is_at(text, 0, units.as_slice(), any_case);
+        assert!(crate::text::beginning(text, part, any_case) == if begins { Some(units.len()) } else { None });
+        assert!(crate::text::is_same(text, part, any_case) == (begins && units.len() == text.len()));
+        let ends = units.len() <= text.len() && is_at(text, text.len().saturating_sub(units.len()), units.as_slice(), any_case);
+        assert!(crate::text::is_end(text, part, any_case) == ends);
+        assert!(crate::text::is_no_longer(part, text.len()) == (units.len() <= text.len()));
+        let low: DomString = units.iter().map(|&unit| nest::name::lower_unit(unit)).collect();
+        assert!(crate::text::is_lower_of(text, part) == (text == low.as_slice()));
+        let is_word = text.split(|&unit| unit == 0x20).any(|one| one.len() > 0 && one.len() == units.len() && is_at(one, 0, units.as_slice(), any_case));
+        assert!(crate::text::has_word(text, part, any_case) == is_word);
+        assert!(crate::text::has_space(part) == units.contains(&0x20));
+        same += (begins && units.len() == text.len()) as usize;
+        begun += begins as usize;
+        ended += ends as usize;
+        lower += (text == low.as_slice()) as usize;
+        words += is_word as usize;
+    }
+    assert!(same > 500 && begun > 2_000 && ended > 2_000 && lower > 500 && words > 500);
+}
+
 #[test]
 #[partial]
 #[unconfined]
@@ -1767,7 +1824,7 @@ fn parts_are_found_in_a_text_as_by_trying_everything() {
         let any_case = dice.roll(2) == 0;
         let mut wanted = false;
         for start in 0..text.len().saturating_add(1) {
-            wanted = wanted || crate::text::is_part(text.as_slice(), start, start.saturating_add(part.len()), part.as_slice(), any_case);
+            wanted = wanted || is_at(text.as_slice(), start, part.as_slice(), any_case);
         }
         assert!(crate::text::contains(text.as_slice(), part.as_slice(), any_case) == wanted);
         if wanted {
@@ -1789,7 +1846,8 @@ fn a_long_address_is_kept_once() {
     // Each `a` and `c` has the one that `spaces` has, and no copy of it. So has each `.b`, which names no type.
     let mut names = 0usize;
     for simple in selectors.simples.iter() {
-        if let Simple::Type { space: Space::Of(known), .. } = simple {
+        if let Simple::Type(part) = simple {
+            let Space::Of(known) = &part.space else { continue };
             assert!(Arc::ptr_eq(&known.namespace, kept));
             names = names.saturating_add(1);
         }

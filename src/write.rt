@@ -3,7 +3,7 @@
 
 //! Writes selectors as CSSOM says ("Serializing Selectors").
 
-use crate::selector::{AttributeTest, Combinator, ComplexData, ListData, ListKind, NthKind, PseudoClass, PseudoElement, Selectors, Shown, Simple};
+use crate::selector::{AttributePart, AttributeTest, Combinator, ComplexData, ListData, ListKind, NthKind, PseudoClass, PseudoElement, Selectors, Shown, Simple};
 use snip::{escape_ident, escape_string};
 use std::vec::Vec;
 
@@ -88,19 +88,19 @@ fn push_complex(out: &mut String, selectors: &Selectors, complex: &ComplexData, 
 /// Whether a compound is the `*` that nobody wrote.
 fn is_unsaid(simples: &[Simple]) -> bool {
     match simples.first() {
-        Some(Simple::Type { shown: Shown::No, name: None, is_implied: true, .. }) => simples.len() == 1,
+        Some(Simple::Type(part)) => simples.len() == 1 && part.is_implied && part.name.is_none() && matches!(&part.shown, Shown::No),
         _ => false,
     }
 }
 
 fn push_simple(out: &mut String, simple: &Simple, is_alone: bool, written: &Vec<String>) {
     match simple {
-        Simple::Type { shown, name, is_implied, .. } => {
-            if *is_implied && !is_alone {
+        Simple::Type(part) => {
+            if part.is_implied && !is_alone {
                 return;
             }
-            push_prefix(out, shown);
-            match name {
+            push_prefix(out, &part.shown);
+            match &part.name {
                 Some(name) => out.push_str(escape_ident(name.text.as_str()).as_str()),
                 None => out.push('*'),
             }
@@ -113,7 +113,8 @@ fn push_simple(out: &mut String, simple: &Simple, is_alone: bool, written: &Vec<
             out.push('.');
             out.push_str(escape_ident(name.text.as_str()).as_str());
         }
-        Simple::Attribute { shown, name, test, value, any_case, .. } => {
+        Simple::Attribute(part) => {
+            let AttributePart { shown, name, test, value, any_case, .. } = &**part;
             out.push('[');
             push_prefix(out, shown);
             out.push_str(escape_ident(name.text.as_str()).as_str());

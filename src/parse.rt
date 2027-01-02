@@ -6,10 +6,9 @@
 
 use crate::namespaces::{Known, Namespaces};
 use crate::selector::{
-    AttributeTest, Combinator, ComplexData, CompoundData, ListData, ListKind, Needs, NthKind, PseudoClass, PseudoElement, Role, Selectors, Shown, Simple,
+    AttributePart, TypePart, AttributeTest, Combinator, ComplexData, CompoundData, ListData, ListKind, Needs, NthKind, PseudoClass, PseudoElement, Role, Selectors, Shown, Simple,
     Space, Specificity, Word,
 };
-use crate::text::units;
 use crate::{SelectorError, SelectorErrorKind};
 use snip::{Css, Kind, Token, Values, nth};
 use std::vec::Vec;
@@ -115,10 +114,7 @@ fn is_name_at(tokens: &[Token<'_>], at: usize) -> bool {
 
 fn word(token: Token<'_>) -> Word {
     // A copy, since a value with escapes has room to spare.
-    let text = String::from(token.value().as_ref());
-    let mut units = units(text.as_str());
-    units.shrink_to_fit();
-    Word { text, units }
+    Word { text: String::from(token.value().as_ref()) }
 }
 
 fn combinator_of(token: Token<'_>) -> Option<Combinator> {
@@ -230,7 +226,7 @@ impl<'c> Reader<'c> {
                 if !is_open {
                     // Nothing is said of the slot.
                     let start = self.out.simples.len();
-                    self.out.simples.push(Simple::Type { space: Space::Any, shown: Shown::No, name: None, is_implied: true });
+                    self.out.simples.push(Simple::Type(Box::new(TypePart { space: Space::Any, shown: Shown::No, name: None, is_implied: true })));
                     let end = start.saturating_add(1);
                     self.out.compounds.push(CompoundData { combinator, start, end, default: None, argument_end: start });
                     combinator = Combinator::Descendant;
@@ -316,10 +312,10 @@ impl<'c> Reader<'c> {
             let is_exempt = is_of_any_namespace(role) && index == end - 1;
             let Some(compound) = self.out.compounds.get_mut(index) else { break };
             match self.out.simples.get_mut(compound.start) {
-                Some(Simple::Type { is_implied, .. }) => {
+                Some(Simple::Type(part)) => {
                     // Without its `*` this compound would match in any namespace.
                     if is_exempt {
-                        *is_implied = false;
+                        part.is_implied = false;
                     }
                 }
                 _ => {
@@ -400,9 +396,9 @@ impl<'c> Reader<'c> {
         let after = place.saturating_add(1);
         let is_plain = matches!(&shown, Shown::No);
         if token.kind() == Kind::Ident {
-            Ok((Simple::Type { space, shown, name: Some(word(token)), is_implied: false }, after))
+            Ok((Simple::Type(Box::new(TypePart { space, shown, name: Some(word(token)), is_implied: false })), after))
         } else if token.is_delim('*') {
-            Ok((Simple::Type { space, shown, name: None, is_implied: is_plain }, after))
+            Ok((Simple::Type(Box::new(TypePart { space, shown, name: None, is_implied: is_plain })), after))
         } else {
             Err(error_at(SelectorErrorKind::Unexpected, token))
         }
@@ -442,8 +438,8 @@ impl<'c> Reader<'c> {
         };
         let sign = place.saturating_add(1);
         let Some(&first) = tokens.get(sign) else {
-            let value = Word { text: String::new(), units: Vec::new() };
-            return Ok(Simple::Attribute { space, shown, name, test: AttributeTest::Exists, value, any_case: None });
+            let value = Word { text: String::new() };
+            return Ok(Simple::Attribute(Box::new(AttributePart { space, shown, name, test: AttributeTest::Exists, value, any_case: None })));
         };
         let (test, place) = if first.is_delim('=') {
             (AttributeTest::Equals, place.saturating_add(2))
@@ -480,7 +476,7 @@ impl<'c> Reader<'c> {
         if tokens.len() > place.saturating_add(2) {
             return Err(bad);
         }
-        Ok(Simple::Attribute { space, shown, name, test, value, any_case })
+        Ok(Simple::Attribute(Box::new(AttributePart { space, shown, name, test, value, any_case })))
     }
 
     /// What the colon at `at` begins.
@@ -669,10 +665,10 @@ impl<'c> Reader<'c> {
             for simple in self.out.compound_simples(compound) {
                 let of_list = |list: usize| -> Specificity { lists.get(list).copied().unwrap_or(Specificity::ZERO) };
                 total = total.plus(match simple {
-                    Simple::Type { name: Some(_), .. } | Simple::PseudoElement(_) => Specificity::new(0, 0, 1),
-                    Simple::Type { name: None, .. } => Specificity::ZERO,
+                    Simple::Type(part) => Specificity::new(0, 0, if part.name.is_some() { 1 } else { 0 }),
+                    Simple::PseudoElement(_) => Specificity::new(0, 0, 1),
                     Simple::Id(_) => Specificity::new(1, 0, 0),
-                    Simple::Class(_) | Simple::Attribute { .. } | Simple::PseudoClass(_) | Simple::Dir(_) | Simple::Heading(_) | Simple::State(_) => Specificity::new(0, 1, 0),
+                    Simple::Class(_) | Simple::Attribute(_) | Simple::PseudoClass(_) | Simple::Dir(_) | Simple::Heading(_) | Simple::State(_) => Specificity::new(0, 1, 0),
                     Simple::Nth { list, .. } => match list {
                         Some(list) => Specificity::new(0, 1, 0).plus(of_list(*list)),
                         None => Specificity::new(0, 1, 0),
@@ -763,7 +759,7 @@ impl<'c> Reader<'c> {
                         None => String::new(),
                     };
                     if let Some(data) = self.out.complexes.get_mut(complex) {
-                        data.forgiven = Some(text);
+                        data.forgiven = Some(Box::new(text));
                         data.end = data.start;
                     }
                     continue;

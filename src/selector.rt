@@ -11,7 +11,6 @@ use crate::parse;
 use crate::write;
 use crate::{Namespaces, SelectorError};
 use crate::namespaces::Known;
-use nest::name::DomString;
 use snip::Css;
 use std::fmt::{self, Display, Formatter};
 use std::vec::Vec;
@@ -156,11 +155,31 @@ impl Specificity {
     }
 }
 
-/// A name or a value, as it is written and as the tree has such texts.
+/// A name or a value, as it is written. The tree has such texts in UTF-16, and is compared with it a character at a time (`text::is_same`): a page has
+/// tens of thousands of names, so none is kept twice.
 #[derive(Clone, Drop)]
 pub(crate) struct Word {
     pub text: String,
-    pub units: DomString,
+}
+
+/// A type selector, or a universal one without a name.
+#[derive(Clone, Drop)]
+pub(crate) struct TypePart {
+    pub space: Space,
+    pub shown: Shown,
+    pub name: Option<Word>,
+    /// Whether it can go unsaid beside others, as a universal one may.
+    pub is_implied: bool,
+}
+
+#[derive(Clone, Drop)]
+pub(crate) struct AttributePart {
+    pub space: Space,
+    pub shown: Shown,
+    pub name: Word,
+    pub test: AttributeTest,
+    pub value: Word,
+    pub any_case: Option<bool>,
 }
 
 /// The namespaces that a name may be in.
@@ -179,13 +198,13 @@ pub(crate) enum Shown {
     Prefix(String),
 }
 
+/// A simple selector. Most are a class: what takes more than that is held apart.
 #[derive(Clone, Drop)]
 pub(crate) enum Simple {
-    /// A type selector, or a universal one without a name. `is_implied` says that a universal one can go unsaid beside others.
-    Type { space: Space, shown: Shown, name: Option<Word>, is_implied: bool },
+    Type(Box<TypePart>),
     Id(Word),
     Class(Word),
-    Attribute { space: Space, shown: Shown, name: Word, test: AttributeTest, value: Word, any_case: Option<bool> },
+    Attribute(Box<AttributePart>),
     PseudoClass(PseudoClass),
     Dir(Word),
     Heading(Vec<i64>),
@@ -228,7 +247,7 @@ pub(crate) struct ComplexData {
     pub start: usize,
     pub end: usize,
     /// For an item that a list forgave: its text, and it matches nothing.
-    pub forgiven: Option<String>,
+    pub forgiven: Option<Box<String>>,
     pub weight: Specificity,
     pub pseudo_element: Option<PseudoElement>,
     /// For a selector that is asked of elements, one of the first list, a half of one or the argument of a `:host()`: the lists within it, the inner ones
@@ -471,11 +490,13 @@ impl<'s> Part<'s> {
     pub fn kind(self) -> PartKind<'s> {
         let Some(simple) = self.selectors.simples.get(self.index) else { return PartKind::Universal };
         match simple {
-            Simple::Type { name: Some(name), .. } => PartKind::Type(name.text.as_str()),
-            Simple::Type { name: None, .. } => PartKind::Universal,
+            Simple::Type(part) => match &part.name {
+                Some(name) => PartKind::Type(name.text.as_str()),
+                None => PartKind::Universal,
+            },
             Simple::Id(name) => PartKind::Id(name.text.as_str()),
             Simple::Class(name) => PartKind::Class(name.text.as_str()),
-            Simple::Attribute { name, test, value, .. } => PartKind::Attribute { name: name.text.as_str(), test: *test, value: value.text.as_str() },
+            Simple::Attribute(part) => PartKind::Attribute { name: part.name.text.as_str(), test: part.test, value: part.value.text.as_str() },
             Simple::PseudoClass(which) => PartKind::PseudoClass(*which),
             Simple::Dir(name) => PartKind::Dir(name.text.as_str()),
             Simple::Heading(levels) => PartKind::Heading(levels.as_slice()),
