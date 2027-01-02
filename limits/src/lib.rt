@@ -8,11 +8,13 @@
 #![total]
 
 use forage::{
-    Combinator, FindError, Finder, MAX_NESTING, MAX_STEPS, Namespaces, Part, PartKind, PseudoElement, Selector, SelectorError, Selectors, Specificity, State,
+    Combinator, CustomStates, FindError, Finder, MAX_NESTING, MAX_STEPS, Namespaces, Part, PartKind, PseudoElement, Selector, SelectorError, Selectors, Specificity, State,
     is_disabled, is_rtl,
 };
 use nest::node::{Dom, Exception, NodeId};
 use snip::{Css, Item};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// The elements below a node that a text selects, or why not.
 pub fn select(dom: &Dom, root: NodeId, text: &str) -> Result<Vec<NodeId>, String> {
@@ -120,9 +122,14 @@ pub fn all_of(dom: &Dom, state: &State, element: NodeId) -> Result<State, Except
     let mut out = State::new().with_hover(element).with_active(element).with_focus(element, state.is_focus_shown()).with_target(element);
     out.set_checked(element, state.checked(element) != Some(true) && is_disabled(dom, element)?);
     out.set_value_rtl(element, state.value_rtl(element) != Some(true) && is_rtl(dom, state, element)?);
-    let mut names: Vec<nest::name::DomString> = Vec::new();
-    names.extend_from_slice(state.custom_states(element));
-    out.set_custom_states(element, names);
+    let name = nest::name::ascii(b"on");
+    let mut own: BTreeSet<nest::name::DomString> = BTreeSet::new();
+    if !state.has_custom_state(element, &name) {
+        own.insert(name);
+    }
+    let mut states = CustomStates::new();
+    states.insert(element, own);
+    out = out.with_custom_states(Rc::new(states));
     if out.has_same_controls(state) && out.hover() == state.hover() && out.active() == state.active() && out.focus() == state.focus() && out.target() == state.target() {
         return Ok(state.clone());
     }

@@ -27,4 +27,4 @@ pub use parse::MAX_NESTING;
 pub use selector::{
     AttributeTest, Combinator, Compound, Iter, List, ListKind, NthKind, Part, PartKind, PseudoClass, PseudoElement, Selector, Selectors, Specificity,
 };
-pub use state::State;
+pub use state::{CustomStates, State};

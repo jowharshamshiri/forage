@@ -9,6 +9,8 @@ use crate::selector::{Simple, Space};
 use crate::*;
 use nest::name::{DomString, Namespace, ascii};
 use nest::node::{Attribute, Dom, Exception, Kind, Mode, NodeId, ShadowInit};
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::vec::Vec;
 
@@ -1777,7 +1779,7 @@ fn names_are_compared_with_texts_as_their_units_are() {
         let mut word = |dice: &mut Dice, length: usize| -> String {
             let mut out = String::new();
             for _ in 0..length {
-                out.push_str(letters[dice.roll(if few { 3 } else { 10 }) as usize]);
+                out.push_str(letters.get(dice.roll(if few { 3 } else { 10 }) as usize).unwrap());
             }
             out
         };
@@ -1796,11 +1798,11 @@ fn names_are_compared_with_texts_as_their_units_are() {
         let is_word = text.split(|&unit| unit == 0x20).any(|one| one.len() > 0 && one.len() == units.len() && is_at(one, 0, units.as_slice(), any_case));
         assert!(crate::text::has_word(text, part, any_case) == is_word);
         assert!(crate::text::has_space(part) == units.contains(&0x20));
-        same += (begins && units.len() == text.len()) as usize;
-        begun += begins as usize;
-        ended += ends as usize;
-        lower += (text == low.as_slice()) as usize;
-        words += is_word as usize;
+        same = same.saturating_add((begins && units.len() == text.len()) as usize);
+        begun = begun.saturating_add(begins as usize);
+        ended = ended.saturating_add(ends as usize);
+        lower = lower.saturating_add((text == low.as_slice()) as usize);
+        words = words.saturating_add(is_word as usize);
     }
     assert!(same > 500 && begun > 2_000 && ended > 2_000 && lower > 500 && words > 500);
 }
@@ -2257,11 +2259,35 @@ fn custom_elements_are_defined_once_the_program_says_so() {
     t.dom.set_custom(q, true).ok().unwrap();
     expect(&t, ":defined", "h a p q s f");
     let mut state = State::new();
-    let mut states: Vec<DomString> = Vec::new();
-    states.push(ascii(b"on"));
-    state.set_custom_states(a, states);
+    let mut known = CustomStates::new();
+    let mut own: BTreeSet<DomString> = BTreeSet::new();
+    own.insert(ascii(b"on"));
+    known.insert(a, own);
+    let mut known = Rc::new(known);
+    state = state.with_custom_states(known.clone());
+    // Clones share what was said until one is told more.
+    let mut other = state.clone();
+    assert!(Rc::get_mut(&mut known).is_none() && other == state);
+    other.set_checked(q, true);
+    assert!(other != state && state.checked(q).is_none() && other.has_custom_state(a, &ascii(b"on")) && !other.has_custom_state(q, &ascii(b"on")));
     assert!(found_with(&t, &state, &read(":state(on)"), t.document).as_str() == "a" && found_with(&t, &state, &read(":state(ON)"), t.document).as_str() == "");
     assert!(!state.has_same_controls(&State::new()));
+}
+
+#[test]
+#[partial]
+#[unconfined]
+fn a_form_associated_custom_element_is_disabled_as_a_control_is() {
+    let mut t = tree("<html id=h><x-a id=a></x-a><x-a id=b disabled></x-a><fieldset id=f disabled><legend id=l><x-a id=c></x-a></legend><p id=p><x-a id=d></x-a><x-b id=e disabled></x-b></p></fieldset></html>");
+    let all: Vec<NodeId> = ["a", "b", "c", "d"].iter().map(|id| by_id(&t.dom, t.document, id)).collect();
+    expect(&t, ":disabled", "f");
+    for &element in &all {
+        t.dom.set_form_associated(element, true).ok().unwrap();
+    }
+    expect(&t, ":disabled", "b f d");
+    expect(&t, ":enabled", "a c");
+    let off: Vec<bool> = all.iter().map(|&element| is_disabled(&t.dom, element) == Ok(true)).collect();
+    assert!(off.as_slice() == [false, true, false, true].as_slice());
 }
 
 #[test]

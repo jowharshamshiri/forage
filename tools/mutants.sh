@@ -311,7 +311,7 @@ mutant not-element numbers_of_no_element_are_errors find.rt '    fn is_any(&mut 
         if self.dom.element(element).is_err() {
             return Ok(false);
         }'
-mutant state-value what_only_the_program_knows_is_in_the_state state.rt 'self.target == other.target && self.checked == other.checked && self.rtl_values == other.rtl_values' 'self.target == other.target && self.checked == other.checked'
+mutant state-value what_only_the_program_knows_is_in_the_state state.rt 'self.target == other.target && is_equal(&self.checked, &other.checked) && is_equal(&self.rtl_values, &other.rtl_values)' 'self.target == other.target && is_equal(&self.checked, &other.checked)'
 mutant view-of a_selector_can_be_taken_apart selector.rt 'Some(index) => Some(List { selectors: self.selectors, index: *index }),' 'Some(_) => None,'
 mutant view-forgiven a_selector_can_be_taken_apart parse.rt '                        data.end = data.start;' ''
 mutant from-css-end tokens_of_a_sheet_are_read_where_they_are parse.rt 'let values = css.between(start, end);' 'let values = css.between(start, css.len());'
@@ -398,7 +398,9 @@ mutant host-search a_search_from_a_shadow_root_knows_its_host_if_it_is_told find
 mutant hover-flat the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'dom.flat_parent(element)' 'dom.parent(element)'
 mutant focus-hosts the_pointer_and_the_focus_are_seen_along_the_flat_tree facts.rt 'Ok(Some(root)) => dom.host(root).unwrap_or(None),' 'Ok(Some(_)) => None,'
 mutant defined custom_elements_are_defined_once_the_program_says_so facts.rt 'PseudoClass::Defined => Ok(dom.element(id)?.is_defined()),' 'PseudoClass::Defined => Ok(true),'
-mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(states.iter().any(|state| is_same(state.as_slice(), name.text.as_str(), false)))' 'Ok(states.len() > 0)'
+mutant custom-state custom_elements_are_defined_once_the_program_says_so facts.rt 'Ok(state.has_custom_state(id, &wanted))' 'Ok(true)'
+mutant shared-state custom_elements_are_defined_once_the_program_says_so state.rt 'Rc::ptr_eq(a, b) || **a == **b' 'true'
+mutant form-associated a_form_associated_custom_element_is_disabled_as_a_control_is facts.rt '        || dom.element(id)?.is_form_associated)' ')'
 mutant slotted-after selectors_of_shadow_trees_are_read_and_written parse.rt 'if is_slotted && !is_pseudo_element_at(tokens.as_slice(), at) {' 'if false {'
 mutant host-one selectors_of_shadow_trees_are_read_and_written parse.rt '        if !is_one {' '        if false {'
 mutant host-argument a_host_is_matched_in_its_shadow_tree_by_what_names_it find.rt 'facts.hosts.get(&list).copied().unwrap_or(false)' 'facts.hosts.contains_key(&list)'

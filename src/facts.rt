@@ -181,12 +181,11 @@ pub(crate) fn matches(facts: &mut Facts, meter: &mut Meter, sight: Sight<'_>, si
             Ok(false)
         }
         Simple::State(name) => {
-            let states = match sight.state {
-                Some(state) => state.custom_states(id),
-                None => &[],
-            };
-            meter.spend(states.len())?;
-            Ok(states.iter().any(|state| is_same(state.as_slice(), name.text.as_str(), false)))
+            let Some(state) = sight.state else { return Ok(false) };
+            // The program's sets are in UTF-16, and are looked up and not gone through.
+            let wanted = units(name.text.as_str());
+            meter.spend(wanted.len())?;
+            Ok(state.has_custom_state(id, &wanted))
         }
         Simple::Nth { kind, a, b, list: None } => {
             let spot = spot(facts, meter, dom, id)?;
@@ -588,7 +587,8 @@ fn is_control(dom: &Dom, id: NodeId) -> Result<bool, FindError> {
         || node.is_html_element(b"input")
         || node.is_html_element(b"select")
         || node.is_html_element(b"textarea")
-        || node.is_html_element(b"fieldset"))
+        || node.is_html_element(b"fieldset")
+        || dom.element(id)?.is_form_associated)
 }
 
 /// Whether an element is "actually disabled" (HTML Standard, "Enabling and disabling form controls").

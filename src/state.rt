@@ -5,11 +5,13 @@
 
 use nest::name::DomString;
 use nest::node::NodeId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::vec::Vec;
 
 /// What only the program knows of the elements: where the pointer and the focus are, and what a user or a script did with the controls.
-/// `State::new()` has nothing of it: then no element has the pointer or the focus, and attributes tell the rest.
+/// `State::new()` has nothing of it: then no element has the pointer or the focus, and attributes tell the rest. Clones share what was said of the
+/// elements until one of them is told more, and `has_same_controls` sees at once that they do.
 #[derive(Clone, PartialEq, Drop)]
 pub struct State {
     hover: Option<NodeId>,
@@ -17,14 +19,23 @@ pub struct State {
     focus: Option<NodeId>,
     is_focus_shown: bool,
     target: Option<NodeId>,
-    checked: BTreeMap<NodeId, bool>,
-    rtl_values: BTreeMap<NodeId, bool>,
-    custom_states: BTreeMap<NodeId, Vec<DomString>>,
+    checked: Rc<BTreeMap<NodeId, bool>>,
+    rtl_values: Rc<BTreeMap<NodeId, bool>>,
+    custom_states: Rc<CustomStates>,
 }
+
+/// The states of the custom elements that have any, for `:state()`.
+pub type CustomStates = BTreeMap<NodeId, BTreeSet<DomString>>;
+
+/// Whether two owners' values are equal: one value is, without a look at what is in it.
+fn is_equal<T: PartialEq>(a: &Rc<T>, b: &Rc<T>) -> bool {
+    Rc::ptr_eq(a, b) || **a == **b
+}
+
 
 impl State {
     pub fn new() -> State {
-        State { hover: None, active: None, focus: None, is_focus_shown: false, target: None, checked: BTreeMap::new(), rtl_values: BTreeMap::new(), custom_states: BTreeMap::new() }
+        State { hover: None, active: None, focus: None, is_focus_shown: false, target: None, checked: Rc::new(BTreeMap::new()), rtl_values: Rc::new(BTreeMap::new()), custom_states: Rc::new(BTreeMap::new()) }
     }
 
     /// The innermost element under the pointer. `:hover` matches it and its ancestors in the flat tree.
@@ -55,18 +66,19 @@ impl State {
 
     /// Whether a check box, a radio button or an `option` is checked, whatever its attribute says.
     pub fn set_checked(&mut self, element: NodeId, is_checked: bool) {
-        self.checked.insert(element, is_checked);
+        Rc::make_mut(&mut self.checked).insert(element, is_checked);
     }
 
-    /// The states that a custom element has now, for `:state()`.
-    pub fn set_custom_states(&mut self, element: NodeId, states: Vec<DomString>) {
-        self.custom_states.insert(element, states);
+    /// The states that custom elements have now. The program keeps them and shares them: this copies none.
+    pub fn with_custom_states(mut self, states: Rc<CustomStates>) -> State {
+        self.custom_states = states;
+        self
     }
 
     /// Whether the value that a control has now reads from right to left, for `:dir()` where the control's `dir` is `auto`. Without it the value
     /// is what the tree says.
     pub fn set_value_rtl(&mut self, element: NodeId, is_rtl: bool) {
-        self.rtl_values.insert(element, is_rtl);
+        Rc::make_mut(&mut self.rtl_values).insert(element, is_rtl);
     }
 
     pub fn hover(&self) -> Option<NodeId> {
@@ -89,11 +101,11 @@ impl State {
         self.target
     }
 
-    /// The states that `set_custom_states` said, none without it.
-    pub fn custom_states(&self, element: NodeId) -> &[DomString] {
+    /// Whether the element has this state, by `with_custom_states`.
+    pub fn has_custom_state(&self, element: NodeId, name: &[u16]) -> bool {
         match self.custom_states.get(&element) {
-            Some(states) => states.as_slice(),
-            None => &[],
+            Some(states) => states.contains(name),
+            None => false,
         }
     }
 
@@ -109,6 +121,6 @@ impl State {
 
     /// Whether two states say the same of the controls, of the target and of the states of custom elements, whatever they say of the pointer and the focus.
     pub fn has_same_controls(&self, other: &State) -> bool {
-        self.target == other.target && self.checked == other.checked && self.rtl_values == other.rtl_values && self.custom_states == other.custom_states
+        self.target == other.target && is_equal(&self.checked, &other.checked) && is_equal(&self.rtl_values, &other.rtl_values) && is_equal(&self.custom_states, &other.custom_states)
     }
 }

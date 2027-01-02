@@ -63,8 +63,8 @@ impl State {
     pub fn with_focus(self, element: NodeId, is_shown: bool) -> State;
     pub fn set_checked(&mut self, element: NodeId, is_checked: bool);
     pub fn set_value_rtl(&mut self, element: NodeId, is_rtl: bool);
-    pub fn set_custom_states(&mut self, element: NodeId, states: Vec<DomString>);
-    pub fn custom_states(&self, element: NodeId) -> &[DomString];
+    pub fn with_custom_states(self, states: Rc<CustomStates>) -> State;   // CustomStates: BTreeMap<NodeId, BTreeSet<DomString>>
+    pub fn has_custom_state(&self, element: NodeId, name: &[u16]) -> bool;
     pub fn hover(&self) -> Option<NodeId>;                                // and active, focus, target
     pub fn is_focus_shown(&self) -> bool;
     pub fn checked(&self, element: NodeId) -> Option<bool>;               // and value_rtl
@@ -138,7 +138,7 @@ something below a shadow root. With the host:
   whether a rule of its shadow tree is for it.
 
 Without it no element is a `:host` or `::slotted()`. The pointer and the focus go along the flat tree, as the standard says: `:hover` holds for the slot around an element too, and `:focus` for a host that has the focus
-within. `:defined` is what nest says of the element, and `:state()` what you said by `set_custom_states`.
+within. `:defined` is what nest says of the element, `:enabled` and `:disabled` are about form-associated custom elements too, which nest names, and `:state()` what you said by `with_custom_states`, which shares your sets and copies none.
 
 What `:scope` is, unless `with_scope` says it for all calls:
 
@@ -215,7 +215,7 @@ A step is about one look at one element, by one simple selector or one combinato
 - The same against a second matcher in the tests, which tries everything as the standard words it: 4,800 random selectors on 800 random trees, and 4,000 with all four combinators on 500 trees of equal siblings.
 - That what is written reads back the same, and that time grows as said above.
 
-`tools/mutants.sh` breaks forage in 215 places, one at a time, and a test fails for each.
+`tools/mutants.sh` breaks forage in 220 places, one at a time, and a test fails for each.
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
